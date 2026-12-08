@@ -92,6 +92,14 @@
                 <default>1</default>
                 <Required>Y</Required>
             </log_blocks>
+            <remote_relay_enabled type="BooleanField">
+                <default>0</default>
+                <Required>Y</Required>
+            </remote_relay_enabled>
+            <remote_relay_url type="TextField">
+                <default>wss://relay.kiddogate.com/v1/router/ws</default>
+                <Required>N</Required>
+            </remote_relay_url>
             <mobile_pin type="TextField">
                 <Required>N</Required>
             </mobile_pin>

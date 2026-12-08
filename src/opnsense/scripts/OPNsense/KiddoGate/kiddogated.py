@@ -164,7 +164,9 @@ def load_config(xml_path: str = CONFIG_XML_PATH) -> Dict:
             "webhook_url": "",
             "quarantine_randomized_macs": "0",
             "quarantine_default_profile": "",
-            "log_blocks": "1"
+            "log_blocks": "1",
+            "remote_relay_enabled": "0",
+            "remote_relay_url": "wss://relay.kiddogate.com/v1/router/ws"
         },
         "profiles": {},
         "devices": {},
@@ -5225,6 +5227,24 @@ def run_daemon(pidfile: str) -> None:
     mcast_stop = threading.Event()
     start_passive_multicast_listener(mcast_stop)
     start_block_portal_server(mcast_stop)
+
+    # Start optional Zero-Knowledge E2EE Remote Access relay thread (OFF by default)
+    try:
+        from kiddogate.relay import RelayClientThread
+
+        def _get_relay_cfg():
+            c = load_config()
+            g = c.get("general", {})
+            return (
+                g.get("enabled") == "1" and g.get("remote_relay_enabled") == "1",
+                g.get("remote_relay_url", "wss://relay.kiddogate.com/v1/router/ws"),
+            )
+
+        relay_thread = RelayClientThread(_get_relay_cfg, mcast_stop)
+        relay_thread.start()
+    except Exception as exc:
+        log_info(f"Optional E2EE relay client unavailable: {exc}")
+
     last_tick = time.time()
 
     while running:

@@ -26,3 +26,8 @@ jobs:
 
       - name: Run rotated-MAC fingerprinting unit tests
         run: python3 ./scripts/test-mac-rotation.py
+
+      - name: Run E2EE relay & pairing unit tests
+        run: |
+          python3 -m pip install --quiet cryptography
+          python3 ./scripts/test-relay-e2ee.py

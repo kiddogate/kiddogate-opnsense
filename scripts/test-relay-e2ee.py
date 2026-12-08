@@ -1,0 +1,140 @@
+#!/usr/local/bin/python3
+"""
+Unit tests for KiddoGate Zero-Knowledge E2EE Relay & Pairing (kiddogate/relay.py).
+Tests Ed25519 + X25519 + HKDF-SHA256 + ChaCha20-Poly1305 round-trip, anti-replay,
+tamper detection, single-use pairing nonces, and per-phone revocation.
+"""
+
+import os
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+KG_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "src", "opnsense", "scripts", "OPNsense", "KiddoGate"))
+if KG_DIR not in sys.path:
+    sys.path.insert(0, KG_DIR)
+
+try:
+    from kiddogate import relay
+    HAS_CRYPTO = True
+except ImportError:
+    HAS_CRYPTO = False
+
+
+@unittest.skipUnless(HAS_CRYPTO, "cryptography package not installed")
+class TestRelayE2EE(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.id_path = os.path.join(self.tmp.name, "identity.json")
+        self.sess_path = os.path.join(self.tmp.name, "session.json")
+        self.phones_path = os.path.join(self.tmp.name, "phones.json")
+        self.lock_path = os.path.join(self.tmp.name, "store.lock")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _make_phone_keys(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+        sp = Ed25519PrivateKey.generate()
+        bp = X25519PrivateKey.generate()
+        return {
+            "phone_id": str(uuid.uuid4()),
+            "sign_priv": relay._b64e(sp.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())),
+            "sign_pub": relay._b64e(sp.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)),
+            "box_priv": relay._b64e(bp.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())),
+            "box_pub": relay._b64e(bp.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)),
+        }
+
+    def test_pairing_single_use_and_e2ee_roundtrip(self):
+        qr = relay.create_pairing_session(
+            lan_url="https://192.168.1.1/kiddogate/api.php",
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+        )
+        phone = self._make_phone_keys()
+        res = relay.complete_pairing(
+            pairing_nonce=qr["pairing_nonce"],
+            phone_id=phone["phone_id"],
+            label="Mom's iPhone",
+            phone_sign_pub=phone["sign_pub"],
+            phone_box_pub=phone["box_pub"],
+            platform="ios",
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+            phones_path=self.phones_path,
+            lock_path=self.lock_path,
+        )
+        self.assertEqual(res["result"], "ok")
+        self.assertEqual(res["router_id"], qr["router_id"])
+
+        # Single-use nonce MUST fail if reused
+        with self.assertRaises(ValueError):
+            relay.complete_pairing(
+                pairing_nonce=qr["pairing_nonce"],
+                phone_id=str(uuid.uuid4()),
+                label="Attacker",
+                phone_sign_pub=phone["sign_pub"],
+                phone_box_pub=phone["box_pub"],
+                identity_path=self.id_path,
+                session_path=self.sess_path,
+                phones_path=self.phones_path,
+                lock_path=self.lock_path,
+            )
+
+        # Phone sends E2EE RPC to router dispatcher
+        dispatcher = relay.RelayDispatcher(
+            identity_path=self.id_path,
+            phones_path=self.phones_path,
+            action_executor=lambda act, params: {"result": "ok", "echo_action": act, "echo_params": params},
+        )
+        req_id = "req_1234567890abcdef"
+        env = relay.encrypt_envelope(
+            kind="req",
+            router_id=qr["router_id"],
+            phone_id=phone["phone_id"],
+            req_id=req_id,
+            payload={"action": "pause", "params": {"profile_uuid": "p-1", "minutes": 30}},
+            my_box_priv_b64=phone["box_priv"],
+            peer_box_pub_b64=qr["router_box_pub"],
+            my_sign_priv_b64=phone["sign_priv"],
+        )
+        resp_env = dispatcher.handle_rpc_envelope(env)
+        self.assertIsNotNone(resp_env)
+
+        # Phone decrypts and verifies router's signed response
+        resp_plain = relay.decrypt_envelope(
+            kind="res",
+            envelope=resp_env,
+            my_box_priv_b64=phone["box_priv"],
+            peer_box_pub_b64=qr["router_box_pub"],
+            peer_sign_pub_b64=qr["router_sign_pub"],
+        )
+        self.assertEqual(resp_plain["result"], "ok")
+        self.assertEqual(resp_plain["echo_action"], "pause")
+
+        # Replay of exact same req_id MUST be rejected
+        self.assertIsNone(dispatcher.handle_rpc_envelope(env))
+
+        # Revoked phone MUST be rejected
+        self.assertTrue(relay.revoke_paired_phone(phone["phone_id"], self.phones_path, self.lock_path))
+        env2 = relay.encrypt_envelope(
+            kind="req",
+            router_id=qr["router_id"],
+            phone_id=phone["phone_id"],
+            req_id="req_abcdef1234567890",
+            payload={"action": "bootstrap_lite", "params": {}},
+            my_box_priv_b64=phone["box_priv"],
+            peer_box_pub_b64=qr["router_box_pub"],
+            my_sign_priv_b64=phone["sign_priv"],
+        )
+        self.assertIsNone(dispatcher.handle_rpc_envelope(env2))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

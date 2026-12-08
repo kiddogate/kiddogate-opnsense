@@ -5,16 +5,20 @@
  * without requiring the heavy OPNsense desktop session login, while using OPNsense's native Config & Backend classes.
  */
 
-header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-header('Pragma: no-cache');
-header('Expires: 0');
-header('X-Frame-Options: SAMEORIGIN');
-header('X-Content-Type-Options: nosniff');
-header('Referrer-Policy: no-referrer');
+$isRelayBridge = (PHP_SAPI === 'cli' && getenv('KIDDOGATE_RELAY_BRIDGE') === '1');
+
+if (!$isRelayBridge) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('Expires: 0');
+    header('X-Frame-Options: SAMEORIGIN');
+    header('X-Content-Type-Options: nosniff');
+    header('Referrer-Policy: no-referrer');
+}
 
 // Restrict Companion App API strictly to private LAN / VPN / loopback addresses (never public WAN)
-$remoteIpRaw = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
+$remoteIpRaw = $isRelayBridge ? '127.0.0.1' : trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
 if (strpos($remoteIpRaw, '%') !== false) {
     $remoteIpRaw = explode('%', $remoteIpRaw)[0];
 }
@@ -25,8 +29,8 @@ if (stripos($remoteIpRaw, '::ffff:') === 0) {
         $remoteIpRaw = $mappedV4;
     }
 }
-if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
-    filter_var($remoteIpRaw, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false) {
+if (!$isRelayBridge && (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
+    filter_var($remoteIpRaw, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false)) {
     http_response_code(403);
     echo json_encode(['result' => 'forbidden', 'message' => 'Companion App API is restricted to local LAN addresses only.']);
     exit;
@@ -66,14 +70,21 @@ if ($needsSave) {
     Config::getInstance()->save();
 }
 
-// Parse JSON body if POST
-$rawBody = file_get_contents('php://input');
-$jsonBody = json_decode($rawBody, true);
+// Parse JSON body if POST (or stdin if invoked by E2EE relay CLI bridge)
+$rawBody = $isRelayBridge ? stream_get_contents(STDIN) : file_get_contents('php://input');
+$jsonBody = json_decode((string)$rawBody, true);
 if (!is_array($jsonBody)) {
     $jsonBody = [];
 }
 
-$action = $_GET['action'] ?? ($jsonBody['action'] ?? 'bootstrap');
+if ($isRelayBridge) {
+    $action = (string)($jsonBody['action'] ?? 'bootstrap_lite');
+    if (isset($jsonBody['params']) && is_array($jsonBody['params'])) {
+        $jsonBody = $jsonBody['params'];
+    }
+} else {
+    $action = $_GET['action'] ?? ($jsonBody['action'] ?? 'bootstrap');
+}
 $headerOrBodyToken = trim($_SERVER['HTTP_X_KIDDOGATE_TOKEN'] ?? ($jsonBody['token'] ?? ''));
 // Never accept ?token= in URL query strings (prevents leaking token into server access logs & browser history)
 $clientToken = $headerOrBodyToken !== '' ? $headerOrBodyToken : trim($_COOKIE['kg_auth_token'] ?? '');
@@ -300,8 +311,56 @@ if ($action === 'auth') {
     exit;
 }
 
+// Helper: invoke kiddogate/relay.py safely via proc_open (zero shell interpolation)
+function pcRunRelayCli(array $args, ?string $stdinJson = null): array
+{
+    $cmd = array_merge(['/usr/local/bin/python3', '/usr/local/opnsense/scripts/OPNsense/KiddoGate/kiddogate/relay.py'], $args);
+    $spec = [
+        0 => ['pipe', 'r'],
+        1 => ['pipe', 'w'],
+        2 => ['pipe', 'w'],
+    ];
+    $proc = @proc_open($cmd, $spec, $pipes);
+    if (!is_resource($proc)) {
+        return ['result' => 'error', 'message' => 'Failed to start relay CLI'];
+    }
+    if ($stdinJson !== null) {
+        fwrite($pipes[0], $stdinJson);
+    }
+    fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1]);
+    $err = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($proc);
+    $decoded = json_decode(trim((string)$out), true);
+    if (!is_array($decoded)) {
+        return ['result' => 'error', 'message' => trim((string)$err) ?: 'Invalid relay CLI output'];
+    }
+    return $decoded;
+}
+
+// LAN-only Native App QR Pairing Completion (authenticated by single-use 256-bit 90s pairing_nonce)
+if (!$isRelayBridge && $action === 'complete_pairing') {
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+        http_response_code(405);
+        echo json_encode(['result' => 'method_not_allowed']);
+        exit;
+    }
+    $relayUrl = trim((string)$mdl->general->remote_relay_url) ?: 'wss://relay.kiddogate.com/v1/router/ws';
+    $res = pcRunRelayCli(['--complete-pairing', '--relay-url', $relayUrl], json_encode($jsonBody));
+    if (($res['result'] ?? '') === 'ok') {
+        $res['lan_token'] = $configuredToken;
+        echo json_encode($res);
+    } else {
+        http_response_code(401);
+        echo json_encode($res);
+    }
+    exit;
+}
+
 // Verify authentication for all other actions (TOKEN ONLY — PIN is never accepted outside rate-limited `auth`!)
-$isAuthed = (!empty($clientToken) && hash_equals($configuredToken, $clientToken));
+$isAuthed = $isRelayBridge || (!empty($clientToken) && hash_equals($configuredToken, $clientToken));
 
 if (!$isAuthed) {
     http_response_code(401);
@@ -310,8 +369,8 @@ if (!$isAuthed) {
 }
 
 // Enforce POST + explicit header/body token on all state-changing actions to prevent cross-site CSRF
-$readOnlyActions = ['bootstrap', 'bootstrap_lite', 'status', 'discover_devices', 'export_policy'];
-if (!in_array($action, $readOnlyActions, true)) {
+$readOnlyActions = ['bootstrap', 'bootstrap_lite', 'status', 'discover_devices', 'export_policy', 'relay_status'];
+if (!$isRelayBridge && !in_array($action, $readOnlyActions, true)) {
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST' || empty($headerOrBodyToken) || !hash_equals($configuredToken, $headerOrBodyToken)) {
         http_response_code(403);
         echo json_encode(['result' => 'forbidden', 'message' => 'POST with X-KiddoGate-Token header required']);
@@ -320,7 +379,9 @@ if (!in_array($action, $readOnlyActions, true)) {
 }
 
 // Refresh 1-year cookie on every authenticated call so iOS Home Screen PWA & Safari share the token seamlessly
-setcookie('kg_auth_token', $configuredToken, $cookieOpts);
+if (!$isRelayBridge) {
+    setcookie('kg_auth_token', $configuredToken, $cookieOpts);
+}
 
 function parseCsvList($str)
 {
@@ -1116,6 +1177,45 @@ switch ($action) {
         Config::getInstance()->save();
         $backend->configdRun('kiddogate sync');
         echo json_encode(['result' => 'ok', 'profiles_imported' => $importedProfiles, 'schedules_imported' => $importedSchedules]);
+        break;
+
+    case 'relay_status':
+        $st = pcRunRelayCli(['--status']);
+        $st['enabled'] = ((string)$mdl->general->remote_relay_enabled === '1');
+        $st['relay_url'] = trim((string)$mdl->general->remote_relay_url) ?: 'wss://relay.kiddogate.com/v1/router/ws';
+        echo json_encode($st);
+        break;
+
+    case 'relay_toggle':
+        $en = (!empty($jsonBody['enabled']) && $jsonBody['enabled'] !== '0' && $jsonBody['enabled'] !== false) ? '1' : '0';
+        $mdl->general->remote_relay_enabled = $en;
+        if (!empty($jsonBody['relay_url'])) {
+            $u = trim((string)$jsonBody['relay_url']);
+            if (preg_match('#^wss?://[a-z0-9._:-]+(/.*)?$#i', $u)) {
+                $mdl->general->remote_relay_url = $u;
+            }
+        }
+        $mdl->serializeToConfig();
+        Config::getInstance()->save();
+        echo json_encode(['result' => 'ok', 'enabled' => ($en === '1')]);
+        break;
+
+    case 'create_pairing_qr':
+        $serverIp = trim((string)($_SERVER['SERVER_ADDR'] ?? '192.168.1.1'));
+        $safeHost = filter_var($serverIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false ? $serverIp : '192.168.1.1';
+        $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+        $lanUrl = $scheme . '://' . $safeHost . '/kiddogate/api.php';
+        $relayUrl = trim((string)$mdl->general->remote_relay_url) ?: 'wss://relay.kiddogate.com/v1/router/ws';
+        echo json_encode(pcRunRelayCli(['--create-pairing', '--lan-url', $lanUrl, '--relay-url', $relayUrl]));
+        break;
+
+    case 'revoke_paired_phone':
+        $pid = trim((string)($jsonBody['phone_id'] ?? ''));
+        if (!pcValidUuid($pid)) {
+            echo json_encode(['result' => 'error', 'message' => 'Invalid phone_id']);
+            break;
+        }
+        echo json_encode(pcRunRelayCli(['--revoke', $pid]));
         break;
 
     default:

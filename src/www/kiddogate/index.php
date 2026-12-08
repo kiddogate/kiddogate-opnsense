@@ -787,6 +787,36 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       </div>
 
       <div class="card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
+          <h4 style="margin:0; color:var(--brand); font-weight:800;">📱 Native App &amp; Remote Access (E2EE)</h4>
+          <span id="relay-conn-badge" style="font-size:0.7rem; font-weight:700; padding:3px 8px; border-radius:999px; background:var(--surface-alt); color:var(--muted);">Off</span>
+        </div>
+        <div style="font-size:0.75rem; color:var(--muted); margin-bottom:10px;">
+          Zero-knowledge End-to-End Encrypted remote management via <code>relay.kiddogate.com</code> with zero open WAN ports. Off by default.
+        </div>
+        <div class="switch-row">
+          <div>
+            <div style="font-weight:700; font-size:0.88rem;">Enable Remote Access Relay</div>
+            <div style="font-size:0.72rem; color:var(--muted);" id="relay-status-detail">Local LAN only</div>
+          </div>
+          <input type="checkbox" id="cfg-remote-relay" onchange="toggleRemoteRelay()" />
+        </div>
+        <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-brand" onclick="generatePairingQr()">📷 Pair Mobile App</button>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="loadRelayStatus()">🔄 Refresh</button>
+        </div>
+        <div id="relay-pairing-box" class="hidden" style="margin-top:10px; padding:10px; border-radius:12px; background:var(--surface-alt); border:1px solid var(--border);">
+          <div style="font-weight:700; font-size:0.8rem; margin-bottom:6px;">⏱️ One-Time Pairing Code (valid 90s on Home Wi-Fi)</div>
+          <textarea id="relay-pairing-code" readonly rows="3" class="form-control" style="font-family:monospace; font-size:0.7rem; word-break:break-all;"></textarea>
+          <div style="display:flex; gap:8px; margin-top:6px;">
+            <button type="button" class="btn btn-sm btn-ghost" onclick="copyPairingCode()">📋 Copy Pairing Code</button>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="document.getElementById('relay-pairing-box').classList.add('hidden')">Close</button>
+          </div>
+        </div>
+        <div id="relay-paired-list" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="card">
         <h4 style="margin:0 0 4px; color:var(--brand); font-weight:800;">💾 Policy Backup &amp; Restore</h4>
         <div style="font-size:0.76rem; color:var(--muted); margin-bottom:10px;">
           Export or restore all child profiles, app rules, quotas, and schedules as portable JSON (excludes PIN &amp; tokens).
@@ -1379,6 +1409,9 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       });
       if ((tabName === 'insights' || tabName === 'settings') && (!stateData || !stateData.activity || (Date.now() - lastFullActivityTs > 20000))) {
         loadBootstrap(false, true);
+      }
+      if (tabName === 'settings') {
+        loadRelayStatus();
       }
     }
 
@@ -3084,6 +3117,104 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         await apiCall('save_general', { mobile_pin: pin });
         document.getElementById('cfg-new-pin').value = '';
       });
+    }
+
+    async function loadRelayStatus() {
+      try {
+        const res = await apiCall('relay_status');
+        if (!res || res.result !== 'ok') return;
+        const cb = document.getElementById('cfg-remote-relay');
+        const badge = document.getElementById('relay-conn-badge');
+        const detail = document.getElementById('relay-status-detail');
+        const listEl = document.getElementById('relay-paired-list');
+        if (cb) cb.checked = !!res.enabled;
+        if (badge) {
+          if (!res.enabled) {
+            badge.textContent = 'Off';
+            badge.style.background = 'var(--surface-alt)';
+            badge.style.color = 'var(--muted)';
+          } else if (res.connected) {
+            badge.textContent = '● Connected';
+            badge.style.background = 'var(--green-soft)';
+            badge.style.color = 'var(--green)';
+          } else {
+            badge.textContent = '● Connecting…';
+            badge.style.background = 'var(--amber-soft)';
+            badge.style.color = 'var(--amber)';
+          }
+        }
+        if (detail) {
+          detail.textContent = res.enabled
+            ? (res.connected ? ('E2EE tunnel active • Router ' + String(res.router_id || '').slice(0, 8)) : (res.last_error || 'Connecting to relay…'))
+            : 'Local LAN only';
+        }
+        if (listEl) {
+          const phones = Array.isArray(res.paired_phones) ? res.paired_phones : [];
+          if (!phones.length) {
+            listEl.innerHTML = '<div style="font-size:0.74rem; color:var(--muted);">No mobile apps paired yet.</div>';
+          } else {
+            listEl.innerHTML = phones.map(p => `
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 0; border-top:1px solid var(--border); font-size:0.8rem;">
+                <div>
+                  <div style="font-weight:700;">📱 ${esc(p.label || 'Parent Phone')}</div>
+                  <div style="font-size:0.7rem; color:var(--muted);">${esc(p.platform || 'mobile')} • ID ${esc(String(p.phone_id || '').slice(0, 8))}</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-ghost" style="color:var(--red);" onclick="revokePairedPhone('${esc(p.phone_id)}')">Revoke</button>
+              </div>
+            `).join('');
+          }
+        }
+      } catch (e) {}
+    }
+
+    async function toggleRemoteRelay() {
+      const cb = document.getElementById('cfg-remote-relay');
+      const en = cb ? !!cb.checked : false;
+      const res = await apiCall('relay_toggle', { enabled: en });
+      if (res && res.result === 'ok') {
+        showToast(en ? 'Remote Access E2EE relay enabled' : 'Remote Access relay disabled');
+        setTimeout(loadRelayStatus, 1200);
+      } else {
+        showToast('Could not update Remote Access setting');
+      }
+    }
+
+    async function generatePairingQr() {
+      const res = await apiCall('create_pairing_qr', {});
+      if (res && res.result === 'ok' && res.pairing) {
+        const box = document.getElementById('relay-pairing-box');
+        const ta = document.getElementById('relay-pairing-code');
+        const encoded = 'kiddogate://pair?data=' + encodeURIComponent(btoa(JSON.stringify(res.pairing)));
+        if (ta) ta.value = encoded;
+        if (box) box.classList.remove('hidden');
+        showToast('90-second pairing code generated');
+      } else {
+        showToast((res && res.message) || 'Failed to create pairing code');
+      }
+    }
+
+    async function copyPairingCode() {
+      const ta = document.getElementById('relay-pairing-code');
+      if (!ta || !ta.value) return;
+      try {
+        await navigator.clipboard.writeText(ta.value);
+        showToast('Pairing code copied!');
+      } catch (e) {
+        ta.select();
+        document.execCommand('copy');
+        showToast('Pairing code copied!');
+      }
+    }
+
+    async function revokePairedPhone(phoneId) {
+      if (!confirm('Revoke remote access for this phone immediately?')) return;
+      const res = await apiCall('revoke_paired_phone', { phone_id: phoneId });
+      if (res && res.result === 'ok') {
+        showToast('Phone revoked');
+        loadRelayStatus();
+      } else {
+        showToast('Could not revoke phone');
+      }
     }
 
     async function exportPolicyBackup() {
