@@ -430,18 +430,18 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
     <div style="display:flex; align-items:center; justify-content:center; gap:9px; margin-bottom:10px;">
       <svg width="32" height="32" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg" style="border-radius:8px;">
         <defs>
-          <linearGradient id="fsS" x1="20" y1="14" x2="108" y2="116" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#10b981"/>
+          <linearGradient id="kgS" x1="28" y1="22" x2="98" y2="106" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#0ea5e9"/><stop offset="50%" stop-color="#14b8a6"/><stop offset="100%" stop-color="#22c55e"/>
           </linearGradient>
         </defs>
-        <rect width="128" height="128" rx="28" fill="#0f172a"/>
-        <path d="M64 14L104 28V60C104 86.5 86.8 106.5 64 115C41.2 106.5 24 86.5 24 60V28L64 14Z" fill="url(#fsS)" fill-opacity="0.2" stroke="url(#fsS)" stroke-width="6" stroke-linejoin="round"/>
-        <path d="M44 43C55 33.5 73 33.5 84 43" stroke="#38bdf8" stroke-width="5" stroke-linecap="round"/>
-        <path d="M51 51C58.5 44.5 69.5 44.5 77 51" stroke="#34d399" stroke-width="4.5" stroke-linecap="round"/>
-        <circle cx="53" cy="64" r="7.5" fill="#f8fafc"/>
-        <path d="M39 91C39 81.5 45.2 75 53 75C60.8 75 67 81.5 67 91" stroke="#f8fafc" stroke-width="6.5" stroke-linecap="round"/>
-        <circle cx="77" cy="70" r="5.8" fill="#34d399"/>
-        <path d="M67 91C67 84 71.5 79.5 77 79.5C82.5 79.5 87 84 87 91" stroke="#34d399" stroke-width="5.8" stroke-linecap="round"/>
+        <rect width="128" height="128" rx="28" fill="#111c2d"/>
+        <path d="M64 18 C67 18 92 27 95 30 C98 33 98 37 98 42 V64 C98 85 83 100 64 109 C45 100 30 85 30 64 V42 C30 37 30 33 33 30 C36 27 61 18 64 18 Z" fill="url(#kgS)"/>
+        <path d="M44 43 A26 26 0 0 1 84 43" stroke="#111c2d" stroke-width="5.5" stroke-linecap="round"/>
+        <path d="M51 51 A17 17 0 0 1 77 51" stroke="#111c2d" stroke-width="5.5" stroke-linecap="round"/>
+        <circle cx="63" cy="61" r="7.5" fill="#111c2d"/>
+        <path d="M46 86 L50 75 C51.5 71 55 69 59.5 69 H65 C63.2 72 62.5 75.5 63.8 79 C61.5 81 60.5 84 60.5 88 V97 C54 94 49 90.5 46 86 Z" fill="#111c2d"/>
+        <circle cx="74.5" cy="72" r="5.5" fill="#111c2d"/>
+        <path d="M64.5 97 V89 C64.5 82.5 68.5 79 74.5 79 C80 79 83.5 82 84.5 86 C81 90.5 73 94.5 64.5 97 Z" fill="#111c2d"/>
       </svg>
       <div style="font-size:18px; font-weight:800; letter-spacing:-0.01em; color:#f8fafc;">Kiddo<span style="color:#38bdf8;">Gate</span></div>
     </div>

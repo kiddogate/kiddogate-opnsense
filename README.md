@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src/www/kiddogate/icon.svg" alt="KiddoGate Shield Logo" width="96" />
+  <img src="src/www/kiddogate/icon-512.png" alt="KiddoGate Shield Logo" width="96" />
 </p>
 
 <h1 align="center">KiddoGate™ for OPNsense</h1>

@@ -626,7 +626,7 @@
 <div class="content-box" style="padding: 15px; margin-bottom: 20px;">
     <div class="clearfix" style="margin-bottom: 12px;">
         <h3 class="pull-left" style="margin: 0; display:flex; align-items:center; gap:8px;">
-            <img src="/kiddogate/icon.svg?v=2" alt="KiddoGate" style="width:28px; height:28px; border-radius:7px;" />
+            <img src="/kiddogate/icon-512.png?v=3" alt="KiddoGate" style="width:28px; height:28px; border-radius:7px;" />
             <span><strong>Kiddo<span style="color:#38bdf8;">Gate</span></strong> &middot; {{ lang._('Live Family Profiles') }}</span>
             <span id="pc-router-clock" style="display:none; font-size:13px; font-weight:600; padding:4px 12px; border-radius:999px; background:#1e293b; color:#f8fafc; border:1px solid #38bdf8; vertical-align:middle; margin-left:6px; letter-spacing:0.02em;"></span>
         </h3>
