@@ -606,7 +606,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
   <!-- Top Header -->
   <header class="app-header">
     <div class="brand">
-      <img src="/kiddogate/icon-512.png?v=3" alt="KiddoGate" style="border-radius:10px;" />
+      <img src="/kiddogate/logo.png?v=1" alt="KiddoGate" style="object-fit:contain;" />
       <div>
         <div class="brand-title">Kiddo<span style="color:#38bdf8;">Gate</span></div>
         <div class="brand-sub" id="hdr-subtitle">Parental Control</div>
@@ -625,7 +625,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
   <!-- Login / Passcode View -->
   <div id="view-login" class="container hidden" style="padding-top: 36px;">
     <div class="card" style="text-align: center; padding: 32px 22px;">
-      <img src="/kiddogate/icon-512.png?v=3" alt="KiddoGate" style="width: 76px; height: 76px; margin-bottom: 14px; border-radius: 18px;" />
+      <img src="/kiddogate/logo.png?v=1" alt="KiddoGate" style="width: 82px; height: 82px; object-fit:contain; margin-bottom: 14px;" />
       <h2 style="margin: 0 0 6px; font-weight: 800;">Kiddo<span style="color:#38bdf8;">Gate</span> Sign-In</h2>
       <p style="color: var(--muted); font-size: 0.88rem; margin-bottom: 22px;">
         Enter your Parent Passcode shown in the router dashboard, or scan the QR pairing code.
@@ -777,7 +777,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         </div>
         <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
           <a href="http://kiddogate.lan:8088/KiddoGate.mobileconfig" id="btn-ios-webclip" class="btn btn-sm btn-ghost btn-block" style="text-decoration:none; display:flex; align-items:center; justify-content:center; gap:7px; padding:9px 12px;">
-            <img src="/kiddogate/icon-512.png?v=3" alt="" style="width:18px; height:18px; border-radius:4px;" />
+            <img src="/kiddogate/logo.png?v=1" alt="" style="width:18px; height:18px; object-fit:contain;" />
             <span>📲 Install iPhone Home Screen App (With Logo)</span>
           </a>
           <div style="font-size:0.71rem; color:var(--muted); margin-top:5px; text-align:center;">
