@@ -372,6 +372,13 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
         </div>
         """
 
+    req_host_js = (
+        json.dumps(str(requested_host or "")[:100])
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -447,7 +454,7 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
     <div class="foot"><span>Profile: {prof_name}</span><span>🕒 {clock_str}</span></div>
   </div>
 <script>
-const REQ_HOST = {json.dumps(str(requested_host or "")[:100]).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")};
+const REQ_HOST = {req_host_js};
 async function sendReq(reqType) {{
   const msgEl = document.getElementById('reqMsg');
   const noteEl = document.getElementById('reqNote');
