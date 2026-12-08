@@ -1,0 +1,89 @@
+<form>
+    <field>
+        <id>profile.enabled</id>
+        <label>Enabled</label>
+        <type>checkbox</type>
+        <help>Enable enforcement for this child profile.</help>
+    </field>
+    <field>
+        <id>profile.name</id>
+        <label>Child / Profile Name</label>
+        <type>text</type>
+        <help>Name of the child or group (e.g., "Alex", "Maya", "Living Room Consoles").</help>
+    </field>
+    <field>
+        <id>profile.paused</id>
+        <label>Pause Internet Access Now</label>
+        <type>checkbox</type>
+        <help>Immediately block all internet access for devices in this profile.</help>
+    </field>
+    <field>
+        <id>profile.homework_mode</id>
+        <label>Homework / Focus Mode Active</label>
+        <type>checkbox</type>
+        <help>Block all Gaming, Social Media, Chat, and Video Streaming apps while keeping general web browsing and school portals open.</help>
+    </field>
+    <field>
+        <id>profile.daily_quota_minutes</id>
+        <label>Weekday Screen-Time Quota (Mon-Fri Minutes)</label>
+        <type>text</type>
+        <help>Maximum active internet usage on weekdays (Monday-Friday) in minutes (0 = unlimited). Resets automatically at midnight.</help>
+    </field>
+    <field>
+        <id>profile.weekend_quota_minutes</id>
+        <label>Weekend Screen-Time Quota (Sat-Sun Minutes)</label>
+        <type>text</type>
+        <help>Maximum active internet usage on weekends (Saturday-Sunday) in minutes (0 = use Weekday Quota or unlimited if both are 0).</help>
+    </field>
+    <field>
+        <id>profile.app_quotas</id>
+        <label>Per-App Daily Time Limits (app=minutes)</label>
+        <type>text</type>
+        <help>Optional comma-separated per-app daily limits (e.g., roblox=60,youtube=45,tiktok=30). Blocks only that app once its daily limit is reached while keeping school sites online. Resets at midnight.</help>
+    </field>
+    <field>
+        <id>profile.safesearch</id>
+        <label>Enforce SafeSearch</label>
+        <type>checkbox</type>
+        <help>Apply SafeSearch enforcement for this profile's DNS view.</help>
+    </field>
+    <field>
+        <id>profile.block_private_relay</id>
+        <label>Block iCloud Private Relay &amp; VPN Bypass</label>
+        <type>checkbox</type>
+        <help>Disable Apple iCloud Private Relay (mask.icloud.com) and DoH/DoT bypass for devices in this profile.</help>
+    </field>
+    <field>
+        <id>profile.blocked_categories</id>
+        <label>Blocked Content Categories</label>
+        <type>select_multiple</type>
+        <help>Select content categories to block for this profile.</help>
+    </field>
+    <field>
+        <id>profile.blocked_services</id>
+        <label>Blocked Apps &amp; Services</label>
+        <type>select_multiple</type>
+        <help>Select specific applications and services to block for this profile.</help>
+    </field>
+    <field>
+        <id>profile.custom_blocked_domains</id>
+        <label>Custom Blocked Domains</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Additional specific domains to block (e.g. example.com).</help>
+    </field>
+    <field>
+        <id>profile.custom_allowed_domains</id>
+        <label>Always Allowed Domains (Allowlist)</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Domains that should never be blocked by DNS filters (e.g. school portal domains).</help>
+    </field>
+    <field>
+        <id>profile.description</id>
+        <label>Description / Notes</label>
+        <type>text</type>
+    </field>
+</form>

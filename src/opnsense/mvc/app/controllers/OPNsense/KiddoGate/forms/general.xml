@@ -1,0 +1,104 @@
+<form>
+    <field>
+        <id>kiddogate.general.enabled</id>
+        <label>Enable Parental Control</label>
+        <type>checkbox</type>
+        <help>Enable the Parental Control daemon, firewall enforcement tables, and Unbound DNS policies.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.check_interval</id>
+        <label>Enforcement Interval (seconds)</label>
+        <type>text</type>
+        <help>How frequently the background service evaluates schedules, usage quotas, and updates firewall tables (10-300 seconds).</help>
+    </field>
+    <field>
+        <id>kiddogate.general.global_safesearch</id>
+        <label>Enforce SafeSearch (Per-Profile DNS Views)</label>
+        <type>checkbox</type>
+        <help>Force Google, Bing, DuckDuckGo, and Pixabay SafeSearch for child profiles that have SafeSearch enabled (parents and unmanaged devices are unaffected).</help>
+    </field>
+    <field>
+        <id>kiddogate.general.youtube_restricted</id>
+        <label>YouTube Restricted Mode</label>
+        <type>dropdown</type>
+        <help>Enforce YouTube Restricted Mode (Moderate or Strict) at the DNS level for child profiles.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.block_doh</id>
+        <label>Block DNS-over-HTTPS / DoT</label>
+        <type>checkbox</type>
+        <help>Prevent managed child devices from bypassing Unbound DNS filtering via public DoH/DoT resolvers (Cloudflare, Google, Quad9, NextDNS).</help>
+    </field>
+    <field>
+        <id>kiddogate.general.redirect_dns</id>
+        <label>Transparent DNS Redirect (NAT Port 53 -&gt; Unbound)</label>
+        <type>checkbox</type>
+        <help>Transparently intercept and redirect any external UDP/TCP port 53 DNS query from managed child devices to OPNsense Unbound (127.0.0.1:53) so hardcoded or manually configured DNS servers (like 8.8.8.8) still enforce the child's Unbound DNS view.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.block_private_relay</id>
+        <label>Block Apple iCloud Private Relay &amp; MASQUE Proxies</label>
+        <type>checkbox</type>
+        <help>Return NXDOMAIN for mask.icloud.com, mask-h2.icloud.com, and Cloudflare MASQUE endpoints for managed child profiles so iPhones/iPads cannot tunnel Safari traffic around parental controls.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.block_ipv6</id>
+        <label>Prevent IPv6 Bypass (Dual-Stack Enforcement)</label>
+        <type>checkbox</type>
+        <help>Tracks child devices' IPv6 addresses via NDP (matched by MAC) into Unbound DNS views and blocks internet IPv6 bypass traffic so devices cannot evade IPv4 parental controls over IPv6.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.suricata_l7_enabled</id>
+        <label>Suricata Layer-7 NGFW Integration (SNI, JA3/JA4, Flow &amp; Protocol Engine)</label>
+        <type>checkbox</type>
+        <help>When OPNsense Intrusion Detection (Suricata) is enabled, inspects TLS/QUIC SNI, JA3/JA4 fingerprints, flow byte counters, and native WireGuard/OpenVPN/BitTorrent/Tor protocols from child devices. Gracefully falls back to DNS + pf if Suricata is not enabled.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.suricata_mode</id>
+        <label>Suricata Enforcement Mode</label>
+        <type>dropdown</type>
+        <help>IDS Mode passively tails kiddogate-eve.json and adds matched destinations to per-profile pf tables (zero IPS/netmap requirement). IPS Mode additionally generates inline drop rules in /usr/local/etc/suricata/rules/kiddogate.rules to drop blocked apps on packet #1 by exact SNI with zero CDN collateral damage, while keeping DNS + pf active as fallback.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.behavioral_alerts</id>
+        <label>Behavioral Flow Logging (Gaming/Video Started, High Upload, LAN Scan)</label>
+        <type>checkbox</type>
+        <help>Uses Suricata flow telemetry to log Activity events when a child starts a Gaming/Video session (&gt;=10 MB), a device makes an unusual external upload (&gt;=100 MB), or a LAN port scan is detected.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.auto_asn_update</id>
+        <label>Auto-Update App ASN IP Prefixes (BGP / RIPE)</label>
+        <type>checkbox</type>
+        <help>Automatically refresh dedicated single-tenant ASN IPv4 prefixes for TikTok/ByteDance (AS138699/AS396986), Roblox (AS22697), Netflix (AS2906), Steam (AS32590), and Twitch (AS46489).</help>
+    </field>
+    <field>
+        <id>kiddogate.general.community_blocklists</id>
+        <label>Enable Community Category Blocklist Feeds</label>
+        <type>checkbox</type>
+        <help>Download and enforce curated community domain feeds (StevenBlack / BlocklistProject category lists covering Adult, Gambling, Dating, Piracy, Social, and Gaming domains) inside each child profile's Unbound DNS view.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.catalog_url</id>
+        <label>Remote App Catalog URL (Optional HTTPS)</label>
+        <type>text</type>
+        <help>Optional HTTPS URL to a KiddoGate catalog.json (e.g. GitHub raw URL) to automatically merge new app &amp; category domains weekly or when clicking Refresh Feeds.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.kill_states_on_block</id>
+        <label>Terminate Active Connections on Policy Change</label>
+        <type>checkbox</type>
+        <help>Immediately flush active firewall states (pfctl -k) when a profile transitions to Paused, Homework Mode, or Bedtime so ongoing streams/games disconnect right away.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.log_blocks</id>
+        <label>Log Policy &amp; Activity Events</label>
+        <type>checkbox</type>
+        <help>Record profile schedule changes, pause actions, homework mode, blocked app attempts, and daily screen-time history.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.mobile_pin</id>
+        <label>Companion Mobile App Parent Passcode</label>
+        <type>text</type>
+        <help>Strong Parent Passcode used to sign into the Companion Mobile App (leave blank to auto-generate a random 10-character alphanumeric passcode, or pair via the QR code button at the top of the dashboard).</help>
+    </field>
+</form>

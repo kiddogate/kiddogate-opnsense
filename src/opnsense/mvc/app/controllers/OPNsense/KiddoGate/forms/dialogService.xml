@@ -1,0 +1,42 @@
+<form>
+    <field>
+        <id>service.enabled</id>
+        <label>Enabled</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>service.name</id>
+        <label>App / Service Identifier</label>
+        <type>text</type>
+        <help>Unique service identifier (e.g. "custom_game").</help>
+    </field>
+    <field>
+        <id>service.category</id>
+        <label>Category</label>
+        <type>dropdown</type>
+    </field>
+    <field>
+        <id>service.domains</id>
+        <label>Domains</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Domains used by this app/service (resolved into pf firewall tables and Unbound DNS blocks).</help>
+    </field>
+    <field>
+        <id>service.cidrs</id>
+        <label>IP Subnets / CIDRs</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Optional destination IPv4 networks/CIDRs to block for this service.</help>
+    </field>
+    <field>
+        <id>service.ports</id>
+        <label>TCP/UDP Ports</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Optional destination ports (e.g. 3074, 27015).</help>
+    </field>
+</form>

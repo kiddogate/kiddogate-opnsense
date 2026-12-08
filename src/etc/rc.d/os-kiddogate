@@ -1,0 +1,22 @@
+#!/bin/sh
+#
+# PROVIDE: os_kiddogate
+# REQUIRE: LOGIN
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="kiddogate"
+rcvar="kiddogate_enable"
+
+load_rc_config $name
+
+: ${kiddogate_enable:="NO"}
+: ${kiddogate_pidfile:="/var/run/kiddogated.pid"}
+
+command="/usr/local/opnsense/scripts/OPNsense/KiddoGate/kiddogated.py"
+command_interpreter="/usr/local/bin/python3"
+pidfile="${kiddogate_pidfile}"
+command_args="--daemon --pidfile ${pidfile}"
+
+run_rc_command "$1"

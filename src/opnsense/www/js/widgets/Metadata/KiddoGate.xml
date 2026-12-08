@@ -1,0 +1,22 @@
+<metadata>
+    <kiddogate>
+        <filename>KiddoGate.js</filename>
+        <endpoints>
+            <endpoint>/api/kiddogate/service/liveStatus</endpoint>
+            <endpoint>/api/kiddogate/settings/pauseProfile/*</endpoint>
+            <endpoint>/api/kiddogate/settings/homeworkProfile/*</endpoint>
+        </endpoints>
+        <translations>
+            <title>KiddoGate</title>
+            <noprofiles>No child profiles configured</noprofiles>
+            <online>Online</online>
+            <paused>Paused</paused>
+            <homework>Homework</homework>
+            <bedtime>Scheduled</bedtime>
+            <quota>Quota Reached</quota>
+            <pause>Pause</pause>
+            <resume>Resume</resume>
+            <focus>Focus 1h</focus>
+        </translations>
+    </kiddogate>
+</metadata>

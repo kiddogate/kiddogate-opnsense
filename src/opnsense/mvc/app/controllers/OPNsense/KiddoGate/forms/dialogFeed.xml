@@ -1,0 +1,31 @@
+<form>
+    <field>
+        <id>feed.enabled</id>
+        <label>Enabled</label>
+        <type>checkbox</type>
+        <help>Enable downloading and enforcing this community blocklist feed.</help>
+    </field>
+    <field>
+        <id>feed.name</id>
+        <label>Feed Name</label>
+        <type>text</type>
+        <help>Friendly name for this community list (e.g. "HaGeZi Multi Normal", "OISD Adult", "UT1 Gambling").</help>
+    </field>
+    <field>
+        <id>feed.category</id>
+        <label>Assigned Content Category</label>
+        <type>dropdown</type>
+        <help>Select which Content Category this blocklist feed populates. Any child profile blocking this category will enforce all domains from this feed.</help>
+    </field>
+    <field>
+        <id>feed.url</id>
+        <label>Feed URL (Hosts or Domain List)</label>
+        <type>text</type>
+        <help>HTTPS/HTTP URL to a standard hosts file (0.0.0.0 domain.com) or plain domain list (one domain per line).</help>
+    </field>
+    <field>
+        <id>feed.description</id>
+        <label>Description / Notes</label>
+        <type>text</type>
+    </field>
+</form>

@@ -1,0 +1,7 @@
+Parental Control plugin for OPNsense providing:
+- Per-child profiles grouping multiple devices (IP / MAC addresses)
+- Time-based internet access schedules (bedtime, study hours, weekend rules)
+- One-click quick pause / unpause internet access per profile
+- Daily time quota enforcement and active session tracking
+- DNS category & custom domain blocking with SafeSearch and YouTube Restricted Mode via Unbound
+- Application & service blocking (Social Media, Gaming, Streaming, Chat) via dynamic pf tables

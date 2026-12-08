@@ -1,0 +1,31 @@
+{
+  "name": "KiddoGate",
+  "short_name": "KiddoGate",
+  "description": "KiddoGate — Parental Control Companion App for OPNsense & pfSense",
+  "start_url": "/kiddogate/index.php",
+  "scope": "/kiddogate/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#0ea5e9",
+  "icons": [
+    {
+      "src": "/kiddogate/apple-touch-icon.png?v=3",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/kiddogate/icon-512.png?v=3",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/kiddogate/icon.svg?v=2",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

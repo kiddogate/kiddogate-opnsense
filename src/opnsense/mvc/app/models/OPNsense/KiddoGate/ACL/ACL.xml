@@ -1,0 +1,9 @@
+<acl>
+    <page-services-kiddogate>
+        <name>Services: KiddoGate (Parental Control)</name>
+        <patterns>
+            <pattern>ui/kiddogate/*</pattern>
+            <pattern>api/kiddogate/*</pattern>
+        </patterns>
+    </page-services-kiddogate>
+</acl>

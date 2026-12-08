@@ -1,0 +1,733 @@
+"""KiddoGate LAN-only Block Page, Captive-Portal Responder, iOS WebClip (.mobileconfig), and Child Access Requests."""
+import base64
+import datetime
+import fcntl
+import html
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+import urllib.parse
+import uuid as uuid_lib
+from typing import Any, Callable, Dict, List
+
+REQUESTS_FILE_PATH = "/var/db/kiddogate_requests.json"
+BLOCK_PORTAL_PORT = 8088
+
+# Injected runtime hooks from kiddogated.py (avoids circular imports and allows OPNsense/pfSense reuse)
+_HOOKS: Dict[str, Any] = {}
+
+def configure_portal(hooks: Dict[str, Any]) -> None:
+    _HOOKS.update(hooks)
+
+def log_info(msg: str, enabled: bool = True) -> None:
+    fn = _HOOKS.get("log_info")
+    if fn: fn(msg, enabled)
+
+def load_config() -> Dict: return _HOOKS["load_config"]()
+def load_state() -> Dict: return _HOOKS["load_state"]()
+def save_state(st: Dict) -> None: _HOOKS["save_state"](st)
+def evaluate_profiles(cfg: Dict, st: Dict, elapsed_sec: int = 0) -> Dict: return _HOOKS["evaluate_profiles"](cfg, st, elapsed_sec=elapsed_sec)
+def append_activity_event(st: Dict, target: str, action: str, details: str, log_enabled: bool = True) -> None:
+    _HOOKS["append_activity_event"](st, target, action, details, log_enabled)
+def clear_expired_pause_in_xml(uid: str, f1: str, f2: str) -> None:
+    fn = _HOOKS.get("clear_expired_pause_in_xml")
+    if fn: fn(uid, f1, f2)
+def run_sync_cycle(elapsed_sec: int = 0) -> Dict: return _HOOKS["run_sync_cycle"](elapsed_sec=elapsed_sec)
+def get_primary_lan_ipv4() -> str: return _HOOKS["get_primary_lan_ipv4"]()
+
+# ==============================================================================
+# KiddoGate Block Page, Captive-Portal Responder & Child Access Requests
+# ==============================================================================
+
+def _is_private_or_loopback_ip(ip_str: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(str(ip_str or "").strip().split("%")[0])
+        return bool(ip_obj.is_private or ip_obj.is_loopback)
+    except Exception:
+        return False
+
+
+def load_access_requests() -> List[Dict]:
+    if not os.path.exists(REQUESTS_FILE_PATH):
+        return []
+    try:
+        with open(REQUESTS_FILE_PATH, "r", encoding="utf-8") as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+            try:
+                data = json.load(f)
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        if isinstance(data, list):
+            return data
+    except Exception:
+        pass
+    return []
+
+
+def save_access_requests(reqs: List[Dict]) -> None:
+    try:
+        os.makedirs(os.path.dirname(REQUESTS_FILE_PATH), exist_ok=True)
+        lock_path = REQUESTS_FILE_PATH + ".lock"
+        with open(lock_path, "a+", encoding="utf-8") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(REQUESTS_FILE_PATH), prefix=".pc_req_")
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                        json.dump(reqs[-50:], tf, indent=2)
+                    os.chmod(tmp_path, 0o600)
+                    os.replace(tmp_path, REQUESTS_FILE_PATH)
+                except Exception:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                    raise
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    except Exception as exc:
+        log_info(f"Failed saving access requests: {exc}")
+
+
+def get_pending_access_requests() -> List[Dict]:
+    now_ts = time.time()
+    out: List[Dict] = []
+    for r in load_access_requests():
+        if not isinstance(r, dict):
+            continue
+        if r.get("status") != "pending":
+            continue
+        if now_ts - float(r.get("created_ts", 0) or 0) > 12 * 3600:
+            continue
+        out.append(r)
+    out.sort(key=lambda x: float(x.get("created_ts", 0) or 0), reverse=True)
+    return out
+
+
+def create_access_request(client_ip: str, profile_uid: str, profile_name: str, device_name: str,
+                          reason_code: str, req_type: str, requested_host: str, note: str) -> Dict:
+    now_ts = time.time()
+    reqs = load_access_requests()
+    # Rate-limit: at most 1 pending request per 180 seconds per profile/IP so kids cannot spam
+    for r in reqs:
+        if r.get("status") == "pending" and (r.get("profile_uuid") == profile_uid or r.get("client_ip") == client_ip):
+            age = now_ts - float(r.get("created_ts", 0) or 0)
+            if age < 180:
+                wait_s = max(1, int(180 - age))
+                return {"result": "rate_limited", "message": f"You already sent a request. Please wait {wait_s}s before sending another."}
+
+    clean_req_type = req_type if req_type in ("extra_15", "extra_30", "unblock") else "extra_15"
+    clean_host = re.sub(r"[^a-zA-Z0-9._:-]", "", str(requested_host or "").strip())[:120]
+    clean_note = re.sub(r"[\r\n\t]+", " ", str(note or "").strip())[:120]
+    req_id = uuid_lib.uuid4().hex[:12]
+    entry = {
+        "id": req_id,
+        "profile_uuid": profile_uid,
+        "profile_name": profile_name or "Managed Child",
+        "device_name": device_name or client_ip,
+        "client_ip": client_ip,
+        "block_reason": reason_code,
+        "request_type": clean_req_type,
+        "requested_host": clean_host,
+        "note": clean_note,
+        "status": "pending",
+        "created_ts": int(now_ts),
+        "created_at": datetime.datetime.now().strftime("%H:%M")
+    }
+    reqs.append(entry)
+    save_access_requests(reqs)
+    try:
+        state = load_state()
+        append_activity_event(
+            state,
+            profile_name or device_name or client_ip,
+            "Access Request Sent",
+            f"{device_name or client_ip} requested {clean_req_type.replace('_', ' ')}"
+            + (f" ({clean_host})" if clean_host else "")
+            + (f": {clean_note}" if clean_note else ""),
+            True
+        )
+        save_state(state)
+    except Exception:
+        pass
+    try:
+        wh_fn = _HOOKS.get("send_webhook")
+        if wh_fn:
+            req_lbl = "+30 min" if clean_req_type == "extra_30" else ("Resume/Unblock" if clean_req_type == "unblock" else "+15 min")
+            wh_msg = f"{profile_name or 'Child'} ({device_name or client_ip}) requested {req_lbl}" + (f" for {clean_host}" if clean_host else "") + (f": \"{clean_note}\"" if clean_note else "")
+            wh_fn("KiddoGate Access Request", wh_msg, False)
+    except Exception:
+        pass
+    return {"result": "ok", "id": req_id, "message": "Request sent to your parent!"}
+
+
+def resolve_access_request(req_id: str, action: str) -> Dict:
+    req_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(req_id or "").strip())
+    action = str(action or "").strip().lower()
+    if not req_id or action not in ("approve_15", "approve_30", "approve_resume", "dismiss"):
+        return {"result": "failed", "reason": "Invalid request ID or action"}
+
+    reqs = load_access_requests()
+    target = None
+    for r in reqs:
+        if r.get("id") == req_id:
+            target = r
+            break
+    if not target:
+        return {"result": "failed", "reason": "Access request not found"}
+
+    prof_uid = target.get("profile_uuid", "")
+    prof_name = target.get("profile_name", "Profile")
+    if action == "dismiss":
+        target["status"] = "dismissed"
+        target["resolved_at"] = datetime.datetime.now().strftime("%H:%M")
+        save_access_requests(reqs)
+        return {"result": "ok", "status": "dismissed"}
+
+    mins = 15 if action == "approve_15" else (30 if action == "approve_30" else 60)
+    state = load_state()
+    if prof_uid:
+        state.setdefault("temp_bypass_until", {})[prof_uid] = time.time() + (mins * 60)
+        if action == "approve_resume":
+            clear_expired_pause_in_xml(prof_uid, "paused", "paused_until")
+        append_activity_event(
+            state,
+            prof_name,
+            "Access Request Approved",
+            f"Parent granted +{mins}m temporary access to {target.get('device_name', prof_name)}.",
+            True
+        )
+        save_state(state)
+        run_sync_cycle(elapsed_sec=0)
+
+    target["status"] = "approved"
+    target["granted_minutes"] = mins
+    target["resolved_at"] = datetime.datetime.now().strftime("%H:%M")
+    save_access_requests(reqs)
+    return {"result": "ok", "status": "approved", "granted_minutes": mins}
+
+
+# Fast 5-second in-memory snapshot cache so port 8088 never forks arp/ndp or parses config.xml per HTTP hit
+_PORTAL_SNAP_LOCK = threading.Lock()
+_PORTAL_SNAP: Dict[str, Any] = {"ts": 0.0, "evaluated": {}}
+_PORTAL_CONCURRENCY = threading.Semaphore(16)
+
+
+def _get_portal_evaluated_snapshot() -> Dict:
+    now_t = time.time()
+    with _PORTAL_SNAP_LOCK:
+        if now_t - float(_PORTAL_SNAP.get("ts", 0.0)) < 5.0 and isinstance(_PORTAL_SNAP.get("evaluated"), dict):
+            return _PORTAL_SNAP["evaluated"]
+    cfg = load_config()
+    state = load_state()
+    ev = evaluate_profiles(cfg, state, elapsed_sec=0)
+    with _PORTAL_SNAP_LOCK:
+        _PORTAL_SNAP["ts"] = time.time()
+        _PORTAL_SNAP["evaluated"] = ev
+    return ev
+
+
+def _lookup_client_portal_context(client_ip: str) -> Dict:
+    """Resolve ONLY the requesting LAN client's own KiddoGate profile and block reason."""
+    evaluated = _get_portal_evaluated_snapshot()
+    for uid, prof in evaluated.items():
+        if client_ip in prof.get("device_ips", []):
+            dev_name = client_ip
+            dev_indiv_paused = client_ip in prof.get("paused_device_ips", [])
+            for d in prof.get("device_objects", []):
+                if isinstance(d, dict) and d.get("ip") == client_ip:
+                    dev_name = d.get("name") or d.get("tracked_hostname") or client_ip
+                    break
+            eff = prof.get("effective_state", "allowed")
+            is_blocked = eff in ("paused", "bedtime", "quota_exceeded") or dev_indiv_paused
+            reason_code = "device_paused" if (dev_indiv_paused and eff == "allowed") else eff
+            return {
+                "matched": True,
+                "client_ip": client_ip,
+                "profile_uuid": uid,
+                "profile_name": prof.get("name", "Child Profile"),
+                "device_name": dev_name,
+                "effective_state": eff,
+                "reason_code": reason_code,
+                "is_blocked": is_blocked,
+                "paused_until": prof.get("paused_until", ""),
+                "active_schedule": prof.get("active_schedule", ""),
+                "active_schedule_end": prof.get("active_schedule_end", ""),
+                "temp_bypass_until": prof.get("temp_bypass_until", ""),
+                "used_minutes": prof.get("used_minutes", 0),
+                "daily_quota_minutes": prof.get("daily_quota_minutes", 0),
+                "homework_until": prof.get("homework_until", ""),
+                "blocked_services": prof.get("blocked_services", []),
+                "blocked_categories": prof.get("blocked_categories", []),
+                "app_quotas_status": prof.get("app_quotas_status", []),
+                "router_clock": datetime.datetime.now().strftime("%a %H:%M %Z")
+            }
+    return {
+        "matched": False,
+        "client_ip": client_ip,
+        "profile_uuid": "",
+        "profile_name": "Unassigned Device",
+        "device_name": client_ip,
+        "effective_state": "allowed",
+        "reason_code": "allowed",
+        "is_blocked": False,
+        "router_clock": datetime.datetime.now().strftime("%a %H:%M %Z")
+    }
+
+
+def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
+    prof_name = html.escape(str(ctx.get("profile_name") or "Family Device"))
+    dev_name = html.escape(str(ctx.get("device_name") or ctx.get("client_ip") or ""))
+    clock_str = html.escape(str(ctx.get("router_clock") or ""))
+    reason = str(ctx.get("reason_code") or "allowed")
+    clean_host = html.escape(re.sub(r"[^a-zA-Z0-9._:-]", "", str(requested_host or "").strip())[:100])
+
+    if reason in ("paused", "device_paused"):
+        icon = "⏸️"
+        badge_cls = "badge-red"
+        badge_txt = "INTERNET PAUSED"
+        title = "Internet Access Is Paused"
+        until_s = ctx.get("paused_until") or ""
+        desc = (f"Access for <strong>{prof_name}</strong> is paused by KiddoGate"
+                + (f" until <strong>{html.escape(until_s)}</strong>." if until_s else " by a parent."))
+    elif reason == "bedtime":
+        icon = "🌙"
+        badge_cls = "badge-purple"
+        badge_txt = "BEDTIME SCHEDULE"
+        title = "It's Bedtime — Internet Is Resting"
+        sched_name = html.escape(str(ctx.get("active_schedule") or "Bedtime"))
+        sched_end = html.escape(str(ctx.get("active_schedule_end") or ""))
+        desc = (f"<strong>{sched_name}</strong> is active for <strong>{prof_name}</strong>."
+                + (f" Internet automatically resumes at <strong>{sched_end}</strong>." if sched_end else ""))
+    elif reason == "quota_exceeded":
+        icon = "⏱️"
+        badge_cls = "badge-amber"
+        badge_txt = "DAILY LIMIT REACHED"
+        title = "Daily Screen-Time Limit Reached"
+        used_m = ctx.get("used_minutes", 0)
+        lim_m = ctx.get("daily_quota_minutes", 0)
+        desc = f"<strong>{prof_name}</strong> has used <strong>{used_m}m</strong> of today's <strong>{lim_m}m</strong> daily screen-time allowance."
+    elif reason == "homework":
+        icon = "📚"
+        badge_cls = "badge-blue"
+        badge_txt = "HOMEWORK / FOCUS MODE"
+        title = "Homework Mode Is Active"
+        hw_until = html.escape(str(ctx.get("homework_until") or ""))
+        desc = (f"Distracting apps and games are paused for <strong>{prof_name}</strong> so you can focus on schoolwork"
+                + (f" until <strong>{hw_until}</strong>." if hw_until else "."))
+    else:
+        icon = "🛡️"
+        badge_cls = "badge-green"
+        badge_txt = "PROTECTED BY KIDDOGATE"
+        title = "Internet Access Is Active"
+        bypass_u = html.escape(str(ctx.get("temp_bypass_until") or ""))
+        if bypass_u:
+            desc = f"Parent-approved extra time is active for <strong>{prof_name}</strong> until <strong>{bypass_u}</strong>."
+        elif ctx.get("matched"):
+            desc = f"<strong>{prof_name}</strong> is currently online and protected by KiddoGate policies."
+        else:
+            desc = "This device is connected to your home network protected by KiddoGate."
+
+    stats_html = ""
+    if ctx.get("matched"):
+        used_m = ctx.get("used_minutes", 0)
+        lim_m = ctx.get("daily_quota_minutes", 0)
+        quota_txt = f"{used_m}m / {lim_m}m" if lim_m > 0 else f"{used_m}m (Unlimited)"
+        stats_html += f'<div class="stat-row"><span>Device</span><strong>{dev_name}</strong></div>'
+        stats_html += f'<div class="stat-row"><span>Screen Time Today</span><strong>{html.escape(quota_txt)}</strong></div>'
+        if clean_host and clean_host not in ("kiddogate.lan", "blocked.kiddogate.lan", "familyshield.lan", "blocked.familyshield.lan"):
+            stats_html += f'<div class="stat-row"><span>Requested Site</span><strong>{clean_host}</strong></div>'
+
+        exceeded_apps = [aq for aq in (ctx.get("app_quotas_status") or []) if aq.get("exceeded")]
+        if exceeded_apps:
+            pills = "".join(
+                f'<span class="pill pill-red">{html.escape(str(a["app"]).capitalize())}: {a["used_minutes"]}m / {a["limit_minutes"]}m</span>'
+                for a in exceeded_apps
+            )
+            stats_html += f'<div class="section-lbl">App Limits Reached Today</div><div class="pills">{pills}</div>'
+
+        blk_svcs = ctx.get("blocked_services") or []
+        if blk_svcs:
+            pills = "".join(f'<span class="pill">{html.escape(str(s).capitalize())}</span>' for s in blk_svcs[:12])
+            stats_html += f'<div class="section-lbl">Currently Restricted Apps</div><div class="pills">{pills}</div>'
+
+    req_form_html = ""
+    if ctx.get("matched"):
+        req_form_html = f"""
+        <div class="req-box" id="reqBox">
+          <div class="req-title">🙋 Need More Time or Access?</div>
+          <div class="req-sub">Send a quick request directly to your parent's KiddoGate app.</div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" onclick="sendReq('extra_15')">+15 Min</button>
+            <button type="button" class="btn btn-primary" onclick="sendReq('extra_30')">+30 Min</button>
+            <button type="button" class="btn btn-ghost" onclick="sendReq('unblock')">Ask to Resume</button>
+          </div>
+          <input type="text" id="reqNote" maxlength="120" placeholder="Optional note (e.g., finishing math homework)..." />
+          <div id="reqMsg" class="req-msg"></div>
+        </div>
+        """
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<title>KiddoGate — Blocked by Policy</title>
+<style>
+  :root {{ --bg:#0b1120; --card:#111827; --border:#1f2937; --text:#f3f4f6; --muted:#9ca3af; --accent:#38bdf8; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; min-height:100vh; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+         background:radial-gradient(circle at top,#1e293b 0%,#0b1120 65%); color:var(--text);
+         display:flex; align-items:center; justify-content:center; padding:20px; }}
+  .card {{ width:100%; max-width:460px; background:var(--card); border:1px solid var(--border);
+           border-radius:20px; padding:26px 22px; box-shadow:0 24px 60px rgba(0,0,0,0.45); text-align:center; }}
+  .brand {{ font-size:12px; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; color:var(--accent); margin-bottom:10px; }}
+  .icon {{ font-size:52px; line-height:1; margin:6px 0 12px; }}
+  .badge {{ display:inline-block; padding:4px 12px; border-radius:999px; font-size:11px; font-weight:700; letter-spacing:0.06em; margin-bottom:12px; }}
+  .badge-red {{ background:rgba(239,68,68,0.18); color:#f87171; border:1px solid rgba(239,68,68,0.35); }}
+  .badge-purple {{ background:rgba(168,85,247,0.18); color:#c084fc; border:1px solid rgba(168,85,247,0.35); }}
+  .badge-amber {{ background:rgba(245,158,11,0.18); color:#fbbf24; border:1px solid rgba(245,158,11,0.35); }}
+  .badge-blue {{ background:rgba(56,189,248,0.18); color:#38bdf8; border:1px solid rgba(56,189,248,0.35); }}
+  .badge-green {{ background:rgba(34,197,94,0.18); color:#4ade80; border:1px solid rgba(34,197,94,0.35); }}
+  h1 {{ margin:0 0 8px; font-size:22px; font-weight:700; }}
+  p.desc {{ margin:0 0 18px; color:var(--muted); font-size:14px; line-height:1.5; }}
+  p.desc strong {{ color:var(--text); }}
+  .stats {{ background:#0f172a; border:1px solid var(--border); border-radius:14px; padding:12px 14px; text-align:left; margin-bottom:16px; }}
+  .stat-row {{ display:flex; justify-content:space-between; gap:10px; padding:6px 0; font-size:13px; border-bottom:1px solid rgba(255,255,255,0.05); }}
+  .stat-row:last-child {{ border-bottom:none; }}
+  .stat-row span {{ color:var(--muted); }}
+  .section-lbl {{ font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); margin:10px 0 6px; }}
+  .pills {{ display:flex; flex-wrap:wrap; gap:6px; }}
+  .pill {{ font-size:11px; padding:3px 9px; border-radius:999px; background:#1e293b; color:#cbd5e1; border:1px solid #334155; }}
+  .pill-red {{ background:rgba(239,68,68,0.15); color:#fca5a5; border-color:rgba(239,68,68,0.35); }}
+  .req-box {{ background:#0f172a; border:1px solid var(--border); border-radius:14px; padding:14px; text-align:left; }}
+  .req-title {{ font-size:14px; font-weight:700; margin-bottom:4px; }}
+  .req-sub {{ font-size:12px; color:var(--muted); margin-bottom:10px; }}
+  .btn-row {{ display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin-bottom:10px; }}
+  .btn {{ border:none; border-radius:10px; padding:10px 8px; font-size:13px; font-weight:700; cursor:pointer; transition:transform 0.1s; }}
+  .btn:active {{ transform:scale(0.96); }}
+  .btn-primary {{ background:#0284c7; color:#fff; }}
+  .btn-ghost {{ background:#1e293b; color:#e2e8f0; border:1px solid #334155; }}
+  input[type=text] {{ width:100%; padding:10px 12px; border-radius:10px; border:1px solid #334155; background:#111827; color:#f3f4f6; font-size:13px; outline:none; }}
+  .req-msg {{ margin-top:8px; font-size:12px; font-weight:600; min-height:16px; color:#38bdf8; }}
+  .foot {{ margin-top:16px; font-size:11px; color:#64748b; display:flex; justify-content:space-between; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div style="display:flex; align-items:center; justify-content:center; gap:9px; margin-bottom:10px;">
+      <svg width="32" height="32" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg" style="border-radius:8px;">
+        <defs>
+          <linearGradient id="fsS" x1="20" y1="14" x2="108" y2="116" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#10b981"/>
+          </linearGradient>
+        </defs>
+        <rect width="128" height="128" rx="28" fill="#0f172a"/>
+        <path d="M64 14L104 28V60C104 86.5 86.8 106.5 64 115C41.2 106.5 24 86.5 24 60V28L64 14Z" fill="url(#fsS)" fill-opacity="0.2" stroke="url(#fsS)" stroke-width="6" stroke-linejoin="round"/>
+        <path d="M44 43C55 33.5 73 33.5 84 43" stroke="#38bdf8" stroke-width="5" stroke-linecap="round"/>
+        <path d="M51 51C58.5 44.5 69.5 44.5 77 51" stroke="#34d399" stroke-width="4.5" stroke-linecap="round"/>
+        <circle cx="53" cy="64" r="7.5" fill="#f8fafc"/>
+        <path d="M39 91C39 81.5 45.2 75 53 75C60.8 75 67 81.5 67 91" stroke="#f8fafc" stroke-width="6.5" stroke-linecap="round"/>
+        <circle cx="77" cy="70" r="5.8" fill="#34d399"/>
+        <path d="M67 91C67 84 71.5 79.5 77 79.5C82.5 79.5 87 84 87 91" stroke="#34d399" stroke-width="5.8" stroke-linecap="round"/>
+      </svg>
+      <div style="font-size:18px; font-weight:800; letter-spacing:-0.01em; color:#f8fafc;">Kiddo<span style="color:#38bdf8;">Gate</span></div>
+    </div>
+    <div class="icon">{icon}</div>
+    <div class="badge {badge_cls}">{badge_txt}</div>
+    <h1>{title}</h1>
+    <p class="desc">{desc}</p>
+    {f'<div class="stats">{stats_html}</div>' if stats_html else ''}
+    {req_form_html}
+    <div class="foot"><span>Profile: {prof_name}</span><span>🕒 {clock_str}</span></div>
+  </div>
+<script>
+const REQ_HOST = {json.dumps(str(requested_host or "")[:100]).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")};
+async function sendReq(reqType) {{
+  const msgEl = document.getElementById('reqMsg');
+  const noteEl = document.getElementById('reqNote');
+  if (msgEl) {{ msgEl.style.color = '#38bdf8'; msgEl.textContent = 'Sending request to parent...'; }}
+  try {{
+    const r = await fetch('/request', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ request_type: reqType, host: REQ_HOST, note: noteEl ? noteEl.value : '' }})
+    }});
+    const d = await r.json();
+    if (d.result === 'ok') {{
+      msgEl.style.color = '#4ade80';
+      msgEl.textContent = '✅ Request sent! This page will automatically refresh when approved.';
+      if (noteEl) noteEl.value = '';
+    }} else {{
+      msgEl.style.color = '#fbbf24';
+      msgEl.textContent = d.message || 'Could not send request.';
+    }}
+  }} catch (e) {{
+    if (msgEl) {{ msgEl.style.color = '#f87171'; msgEl.textContent = 'Connection error. Please try again.'; }}
+  }}
+}}
+const WAS_BLOCKED = {json.dumps(bool(ctx.get("is_blocked")))};
+if (WAS_BLOCKED) {{
+  setInterval(async () => {{
+    try {{
+      const r = await fetch('/status');
+      const d = await r.json();
+      if (d && d.is_blocked === false) location.reload();
+    }} catch (e) {{}}
+  }}, 10000);
+}}
+</script>
+</body>
+</html>"""
+
+
+class _FamilyShieldHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def start_block_portal_server(stop_event: threading.Event) -> None:
+    """
+    Start lightweight LAN-only HTTP server on port 8088 for KiddoGate Block Page,
+    native OS captive-portal popups (iOS/Android/Windows), and child Access Requests.
+    Strictly rejects non-RFC1918/non-loopback clients and exposes zero OPNsense admin data.
+    """
+    CAPTIVE_PATHS = {
+        "/hotspot-detect.html", "/library/test/success.html", "/generate_204",
+        "/gen_204", "/connecttest.txt", "/ncsi.txt", "/canonical.html", "/success.txt"
+    }
+
+    class PortalHandler(BaseHTTPRequestHandler):
+        timeout = 5.0
+
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(5.0)
+
+        def log_message(self, fmt, *args):
+            return
+
+        def _send_sec_headers(self):
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+
+        def _client_ip(self) -> str:
+            return str(self.client_address[0] or "").strip()
+
+        def do_GET(self):
+            if not _PORTAL_CONCURRENCY.acquire(blocking=False):
+                self.send_response(503)
+                self.end_headers()
+                return
+            try:
+                self._handle_get()
+            finally:
+                _PORTAL_CONCURRENCY.release()
+
+        def _handle_get(self):
+            cip = self._client_ip()
+            if not _is_private_or_loopback_ip(cip):
+                self.send_response(403)
+                self._send_sec_headers()
+                self.end_headers()
+                self.wfile.write(b"Forbidden")
+                return
+
+            parsed = urllib.parse.urlparse(self.path)
+            path_l = (parsed.path or "/").lower()
+            qs = urllib.parse.parse_qs(parsed.query or "")
+            host_hdr = (self.headers.get("Host") or "").split(":")[0].strip().lower()
+            orig_host = (qs.get("from", [""])[0] or host_hdr).strip()
+
+            if path_l == "/kiddogate.mobileconfig":
+                # Pin target URL strictly to the router's primary LAN IP (prevents Host header spoofing)
+                lan_ip = get_primary_lan_ipv4()
+                req_host = lan_ip
+                target_url = f"https://{req_host}/kiddogate/index.php"
+                icon_b64 = ""
+                for ic_path in ("/usr/local/www/kiddogate/apple-touch-icon.png", "/usr/local/opnsense/www/kiddogate/apple-touch-icon.png"):
+                    if os.path.exists(ic_path):
+                        try:
+                            with open(ic_path, "rb") as icf:
+                                raw_b64 = base64.b64encode(icf.read()).decode("ascii")
+                            icon_b64 = "\n".join(raw_b64[i:i+68] for i in range(0, len(raw_b64), 68))
+                            break
+                        except Exception:
+                            pass
+                root_uuid = str(uuid_lib.uuid5(uuid_lib.NAMESPACE_DNS, f"kiddogate-root-{req_host}")).upper()
+                clip_uuid = str(uuid_lib.uuid5(uuid_lib.NAMESPACE_DNS, f"kiddogate-clip-{req_host}")).upper()
+                xml_url = html.escape(target_url, quote=True)
+                xml_host = html.escape(req_host, quote=True)
+                plist_xml = (
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+                    '<plist version="1.0">\n<dict>\n'
+                    '  <key>PayloadContent</key>\n  <array>\n    <dict>\n'
+                    '      <key>FullScreen</key>\n      <true/>\n'
+                    + (f'      <key>Icon</key>\n      <data>\n{icon_b64}\n      </data>\n' if icon_b64 else '')
+                    + '      <key>IsRemovable</key>\n      <true/>\n'
+                    '      <key>Label</key>\n      <string>KiddoGate</string>\n'
+                    f'      <key>PayloadDescription</key>\n      <string>KiddoGate Home Screen app for {xml_host}</string>\n'
+                    '      <key>PayloadDisplayName</key>\n      <string>KiddoGate Web App</string>\n'
+                    '      <key>PayloadIdentifier</key>\n      <string>com.kiddogate.webclip.app</string>\n'
+                    '      <key>PayloadType</key>\n      <string>com.apple.webClip.managed</string>\n'
+                    f'      <key>PayloadUUID</key>\n      <string>{clip_uuid}</string>\n'
+                    '      <key>PayloadVersion</key>\n      <integer>1</integer>\n'
+                    '      <key>Precomposed</key>\n      <true/>\n'
+                    f'      <key>URL</key>\n      <string>{xml_url}</string>\n'
+                    '    </dict>\n  </array>\n'
+                    '  <key>PayloadDescription</key>\n  <string>Adds the KiddoGate Home Screen icon in full-screen mode.</string>\n'
+                    '  <key>PayloadDisplayName</key>\n  <string>KiddoGate Home Screen Icon</string>\n'
+                    '  <key>PayloadIdentifier</key>\n  <string>com.kiddogate.webclip.profile</string>\n'
+                    '  <key>PayloadOrganization</key>\n  <string>KiddoGate</string>\n'
+                    '  <key>PayloadRemovalDisallowed</key>\n  <false/>\n'
+                    '  <key>PayloadType</key>\n  <string>Configuration</string>\n'
+                    f'  <key>PayloadUUID</key>\n  <string>{root_uuid}</string>\n'
+                    '  <key>PayloadVersion</key>\n  <integer>1</integer>\n'
+                    '</dict>\n</plist>\n'
+                ).encode("utf-8")
+                self.send_response(200)
+                self._send_sec_headers()
+                self.send_header("Content-Type", "application/x-apple-aspen-config; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="KiddoGate.mobileconfig"')
+                self.send_header("Content-Length", str(len(plist_xml)))
+                self.end_headers()
+                self.wfile.write(plist_xml)
+                return
+
+            ctx = _lookup_client_portal_context(cip)
+
+            if path_l == "/status":
+                payload = json.dumps({
+                    "is_blocked": ctx.get("is_blocked", False),
+                    "effective_state": ctx.get("effective_state", "allowed"),
+                    "profile_name": ctx.get("profile_name", ""),
+                    "temp_bypass_until": ctx.get("temp_bypass_until", "")
+                }).encode("utf-8")
+                self.send_response(200)
+                self._send_sec_headers()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            # Captive-portal probe handling: redirect blocked devices to trigger native OS sheet
+            if path_l in CAPTIVE_PATHS:
+                if ctx.get("is_blocked"):
+                    lan_ip = get_primary_lan_ipv4()
+                    redir = f"http://{lan_ip}:{BLOCK_PORTAL_PORT}/blocked?from={urllib.parse.quote(orig_host)}"
+                    self.send_response(302)
+                    self._send_sec_headers()
+                    self.send_header("Location", redir)
+                    self.end_headers()
+                    return
+                if path_l in ("/generate_204", "/gen_204"):
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                ok_body = b"<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>"
+                if path_l == "/connecttest.txt":
+                    ok_body = b"Microsoft Connect Test"
+                elif path_l == "/ncsi.txt":
+                    ok_body = b"Microsoft NCSI"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html" if ok_body.startswith(b"<") else "text/plain")
+                self.send_header("Content-Length", str(len(ok_body)))
+                self.end_headers()
+                self.wfile.write(ok_body)
+                return
+
+            body = _render_block_portal_html(ctx, orig_host).encode("utf-8")
+            self.send_response(200)
+            self._send_sec_headers()
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if not _PORTAL_CONCURRENCY.acquire(blocking=False):
+                self.send_response(503)
+                self.end_headers()
+                return
+            try:
+                self._handle_post()
+            finally:
+                _PORTAL_CONCURRENCY.release()
+
+        def _handle_post(self):
+            cip = self._client_ip()
+            if not _is_private_or_loopback_ip(cip):
+                self.send_response(403)
+                self._send_sec_headers()
+                self.end_headers()
+                return
+
+            parsed = urllib.parse.urlparse(self.path)
+            if (parsed.path or "").lower() != "/request":
+                self.send_response(404)
+                self._send_sec_headers()
+                self.end_headers()
+                return
+
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            if "application/json" not in ctype:
+                self.send_response(415)
+                self._send_sec_headers()
+                self.end_headers()
+                return
+
+            try:
+                clen = min(4096, max(0, int(self.headers.get("Content-Length") or "0")))
+                raw = self.rfile.read(clen) if clen > 0 else b"{}"
+                data = json.loads(raw.decode("utf-8", errors="ignore"))
+                if not isinstance(data, dict):
+                    data = {}
+            except Exception:
+                data = {}
+
+            ctx = _lookup_client_portal_context(cip)
+            if not ctx.get("matched"):
+                res = {"result": "failed", "message": "This device is not assigned to a managed KiddoGate profile."}
+            else:
+                res = create_access_request(
+                    cip,
+                    ctx.get("profile_uuid", ""),
+                    ctx.get("profile_name", ""),
+                    ctx.get("device_name", cip),
+                    ctx.get("reason_code", "blocked"),
+                    str(data.get("request_type", "extra_15")),
+                    str(data.get("host", "")),
+                    str(data.get("note", ""))
+                )
+            payload = json.dumps(res).encode("utf-8")
+            self.send_response(200)
+            self._send_sec_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    def _serve_loop():
+        try:
+            srv = _FamilyShieldHTTPServer(("0.0.0.0", BLOCK_PORTAL_PORT), PortalHandler)
+            srv.timeout = 1.0
+            log_info(f"KiddoGate Block Page & Captive-Portal HTTP server listening on LAN port {BLOCK_PORTAL_PORT}.")
+            while not stop_event.is_set():
+                srv.handle_request()
+            srv.server_close()
+        except Exception as exc:
+            log_info(f"Block portal server error: {exc}")
+
+    t = threading.Thread(target=_serve_loop, name="pc-block-portal", daemon=True)
+    t.start()
+

@@ -1,0 +1,69 @@
+<form>
+    <field>
+        <id>device.enabled</id>
+        <label>Enabled (Enforce Parental Controls)</label>
+        <type>checkbox</type>
+        <help>Include this device in profile enforcement. Uncheck to temporarily exempt this device from profile filters.</help>
+    </field>
+    <field>
+        <id>device.paused</id>
+        <label>Pause Internet on This Device Only</label>
+        <type>checkbox</type>
+        <help>Immediately block internet access on this individual device while leaving the child's other devices online.</help>
+    </field>
+    <field>
+        <id>device.name</id>
+        <label>Device Name</label>
+        <type>text</type>
+        <help>Friendly name (e.g., "Alex iPad", "Maya Nintendo Switch").</help>
+    </field>
+    <field>
+        <id>device.profile</id>
+        <label>Assigned Profile</label>
+        <type>dropdown</type>
+        <help>Select the child profile this device belongs to.</help>
+    </field>
+    <field>
+        <id>device.ip_address</id>
+        <label>IPv4 Address</label>
+        <type>text</type>
+        <help>Static IPv4 address or DHCP static mapping for this device (e.g. 192.168.1.120).</help>
+    </field>
+    <field>
+        <id>device.mac_address</id>
+        <label>MAC Address</label>
+        <type>text</type>
+        <help>Current hardware or Private Wi-Fi MAC address.</help>
+    </field>
+    <field>
+        <id>device.tracked_hostname</id>
+        <label>Tracked DHCP / mDNS Hostname (Anti-MAC-Rotation)</label>
+        <type>text</type>
+        <help>Network hostname (e.g. "Jamie-Galaxy-A17", "Alex-iPhone") used to automatically recognize this device and update its MAC &amp; IP if the phone rotates its Private Wi-Fi MAC address.</help>
+    </field>
+    <field>
+        <id>device.auto_track_mac</id>
+        <label>Auto-Track Private Wi-Fi MAC &amp; IP Rotations</label>
+        <type>checkbox</type>
+        <help>Automatically follow this device across MAC address rotations and DHCP IP changes using its tracked hostname, mDNS identity, and MAC history.</help>
+    </field>
+    <field>
+        <id>device.mac_history</id>
+        <label>Known / Historical MAC Addresses</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Previous randomized or hardware MAC addresses seen for this device (all listed MACs are automatically mapped to this device).</help>
+    </field>
+    <field>
+        <id>device.dhcp_reservation</id>
+        <label>Create DHCP Static Reservation</label>
+        <type>checkbox</type>
+        <help>Automatically register a static DHCP lease (reservation) in OPNsense (ISC DHCPv4, Kea DHCPv4, or Dnsmasq) for this MAC and IPv4 address so the device always receives the same IP.</help>
+    </field>
+    <field>
+        <id>device.description</id>
+        <label>Description</label>
+        <type>text</type>
+    </field>
+</form>

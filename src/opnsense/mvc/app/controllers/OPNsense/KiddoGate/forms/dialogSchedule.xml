@@ -1,0 +1,49 @@
+<form>
+    <field>
+        <id>schedule.enabled</id>
+        <label>Enabled</label>
+        <type>checkbox</type>
+        <help>Enable this time schedule.</help>
+    </field>
+    <field>
+        <id>schedule.name</id>
+        <label>Schedule Name</label>
+        <type>text</type>
+        <help>Descriptive name (e.g., "School Night Bedtime", "Afternoon Homework Block").</help>
+    </field>
+    <field>
+        <id>schedule.profile</id>
+        <label>Assigned Profile</label>
+        <type>dropdown</type>
+        <help>Child profile this schedule applies to.</help>
+    </field>
+    <field>
+        <id>schedule.mode</id>
+        <label>Schedule Type</label>
+        <type>dropdown</type>
+        <help>Choose whether this time window blocks internet access (Bedtime/Homework) or is an explicit Allowed Window.</help>
+    </field>
+    <field>
+        <id>schedule.days</id>
+        <label>Days of Week</label>
+        <type>select_multiple</type>
+        <help>Days of the week this rule is active.</help>
+    </field>
+    <field>
+        <id>schedule.start_time</id>
+        <label>Start Time (HH:MM)</label>
+        <type>text</type>
+        <help>24-hour start time (e.g. 21:00). Overnight ranges like 21:00 to 07:00 are supported.</help>
+    </field>
+    <field>
+        <id>schedule.end_time</id>
+        <label>End Time (HH:MM)</label>
+        <type>text</type>
+        <help>24-hour end time (e.g. 07:00).</help>
+    </field>
+    <field>
+        <id>schedule.description</id>
+        <label>Description</label>
+        <type>text</type>
+    </field>
+</form>

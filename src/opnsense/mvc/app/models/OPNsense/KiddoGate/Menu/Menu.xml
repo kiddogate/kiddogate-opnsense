@@ -1,0 +1,8 @@
+<menu>
+    <Services>
+        <KiddoGate VisibleName="KiddoGate" cssClass="fa fa-shield fa-fw" Order="65">
+            <Dashboard VisibleName="Dashboard &amp; Quick Controls" url="/ui/kiddogate/index" Order="10"/>
+            <Profiles VisibleName="Profiles &amp; Policies" url="/ui/kiddogate/profiles" Order="20"/>
+        </KiddoGate>
+    </Services>
+</menu>

@@ -1,0 +1,2 @@
+kiddogate.conf:/usr/local/etc/kiddogate.conf
+rc.conf.d:/etc/rc.conf.d/kiddogate

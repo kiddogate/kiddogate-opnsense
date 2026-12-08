@@ -1,0 +1,388 @@
+<model>
+    <mount>//OPNsense/KiddoGate</mount>
+    <description>OPNsense Parental Control Configuration Model</description>
+    <version>2.4.0</version>
+    <items>
+        <general>
+            <enabled type="BooleanField">
+                <default>0</default>
+                <Required>Y</Required>
+            </enabled>
+            <check_interval type="IntegerField">
+                <default>30</default>
+                <MinimumValue>10</MinimumValue>
+                <MaximumValue>300</MaximumValue>
+                <Required>Y</Required>
+            </check_interval>
+            <global_safesearch type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </global_safesearch>
+            <youtube_restricted type="OptionField">
+                <default>moderate</default>
+                <OptionValues>
+                    <off>Off</off>
+                    <moderate>Moderate Restricted Mode</moderate>
+                    <strict>Strict Restricted Mode</strict>
+                </OptionValues>
+                <Required>Y</Required>
+            </youtube_restricted>
+            <kill_states_on_block type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </kill_states_on_block>
+            <block_doh type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </block_doh>
+            <redirect_dns type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </redirect_dns>
+            <block_private_relay type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </block_private_relay>
+            <block_ipv6 type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </block_ipv6>
+            <suricata_l7_enabled type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </suricata_l7_enabled>
+            <suricata_mode type="OptionField">
+                <default>ids</default>
+                <Required>Y</Required>
+                <OptionValues>
+                    <ids>IDS Mode (Passive L7 SNI/JA3 + Auto pf Block)</ids>
+                    <ips>IPS Mode (Inline Drop Rules + DNS/pf Fallback)</ips>
+                </OptionValues>
+            </suricata_mode>
+            <suricata_alert_webhook type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </suricata_alert_webhook>
+            <behavioral_alerts type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </behavioral_alerts>
+            <auto_asn_update type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </auto_asn_update>
+            <community_blocklists type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </community_blocklists>
+            <catalog_url type="TextField">
+                <Required>N</Required>
+            </catalog_url>
+            <webhook_url type="TextField">
+                <Required>N</Required>
+            </webhook_url>
+            <quarantine_randomized_macs type="BooleanField">
+                <default>0</default>
+                <Required>Y</Required>
+            </quarantine_randomized_macs>
+            <quarantine_default_profile type="TextField">
+                <Required>N</Required>
+            </quarantine_default_profile>
+            <log_blocks type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </log_blocks>
+            <mobile_pin type="TextField">
+                <Required>N</Required>
+            </mobile_pin>
+            <mobile_token type="TextField">
+                <Required>N</Required>
+            </mobile_token>
+        </general>
+        <profiles>
+            <profile type="ArrayField">
+                <enabled type="BooleanField">
+                    <default>1</default>
+                    <Required>Y</Required>
+                </enabled>
+                <name type="TextField">
+                    <Required>Y</Required>
+                    <Mask>/^([a-zA-Z0-9_\- ]){1,64}$/</Mask>
+                    <ValidationMessage>Name must be 1-64 alphanumeric characters, spaces, dashes, or underscores.</ValidationMessage>
+                </name>
+                <paused type="BooleanField">
+                    <default>0</default>
+                    <Required>Y</Required>
+                </paused>
+                <paused_until type="TextField">
+                    <Required>N</Required>
+                </paused_until>
+                <homework_mode type="BooleanField">
+                    <default>0</default>
+                    <Required>Y</Required>
+                </homework_mode>
+                <homework_until type="TextField">
+                    <Required>N</Required>
+                </homework_until>
+                <daily_quota_minutes type="IntegerField">
+                    <default>0</default>
+                    <MinimumValue>0</MinimumValue>
+                    <MaximumValue>1440</MaximumValue>
+                    <Required>Y</Required>
+                </daily_quota_minutes>
+                <weekend_quota_minutes type="IntegerField">
+                    <default>0</default>
+                    <MinimumValue>0</MinimumValue>
+                    <MaximumValue>1440</MaximumValue>
+                    <Required>Y</Required>
+                </weekend_quota_minutes>
+                <app_quotas type="TextField">
+                    <Required>N</Required>
+                </app_quotas>
+                <safesearch type="BooleanField">
+                    <default>1</default>
+                    <Required>Y</Required>
+                </safesearch>
+                <block_private_relay type="BooleanField">
+                    <default>1</default>
+                    <Required>Y</Required>
+                </block_private_relay>
+                <blocked_categories type="OptionField">
+                    <Required>N</Required>
+                    <Multiple>Y</Multiple>
+                    <OptionValues>
+                        <adult>Adult &amp; Mature</adult>
+                        <gambling>Gambling &amp; Betting</gambling>
+                        <dating>Dating</dating>
+                        <piracy>Piracy &amp; Torrents</piracy>
+                        <social>Social Media</social>
+                        <gaming>Online Gaming</gaming>
+                        <streaming>Video &amp; Streaming</streaming>
+                        <chat>Messaging &amp; Chat</chat>
+                        <ai>AI Chatbots (Character.AI, ChatGPT)</ai>
+                        <vpn>VPN &amp; Proxies</vpn>
+                    </OptionValues>
+                </blocked_categories>
+                <blocked_services type="OptionField">
+                    <Required>N</Required>
+                    <Multiple>Y</Multiple>
+                    <OptionValues>
+                        <tiktok>TikTok</tiktok>
+                        <youtube>YouTube</youtube>
+                        <instagram>Instagram</instagram>
+                        <snapchat>Snapchat</snapchat>
+                        <discord>Discord</discord>
+                        <roblox>Roblox</roblox>
+                        <fortnite>Fortnite / Epic Games</fortnite>
+                        <steam>Steam</steam>
+                        <twitch>Twitch</twitch>
+                        <netflix>Netflix</netflix>
+                        <reddit>Reddit</reddit>
+                        <facebook>Facebook &amp; Messenger</facebook>
+                        <x>X (Twitter)</x>
+                        <characterai>Character.AI</characterai>
+                        <chatgpt>ChatGPT / OpenAI</chatgpt>
+                        <whatsapp>WhatsApp</whatsapp>
+                        <telegram>Telegram</telegram>
+                        <minecraft>Minecraft</minecraft>
+                        <playstation>PlayStation Network</playstation>
+                        <xbox>Xbox Live</xbox>
+                        <nintendo>Nintendo Online</nintendo>
+                        <disneyplus>Disney+</disneyplus>
+                        <primevideo>Prime Video</primevideo>
+                        <hulu>Hulu</hulu>
+                        <max>Max (HBO)</max>
+                        <spotify>Spotify</spotify>
+                        <pinterest>Pinterest</pinterest>
+                        <threads>Threads</threads>
+                    </OptionValues>
+                </blocked_services>
+                <custom_blocked_domains type="CSVListField">
+                    <Required>N</Required>
+                </custom_blocked_domains>
+                <custom_allowed_domains type="CSVListField">
+                    <Required>N</Required>
+                </custom_allowed_domains>
+                <description type="DescriptionField">
+                    <Required>N</Required>
+                </description>
+            </profile>
+        </profiles>
+        <devices>
+            <device type="ArrayField">
+                <enabled type="BooleanField">
+                    <default>1</default>
+                    <Required>Y</Required>
+                </enabled>
+                <paused type="BooleanField">
+                    <default>0</default>
+                    <Required>Y</Required>
+                </paused>
+                <name type="TextField">
+                    <Required>Y</Required>
+                </name>
+                <profile type="ModelRelationField">
+                    <Model>
+                        <template>
+                            <source>OPNsense.KiddoGate.KiddoGate</source>
+                            <items>profiles.profile</items>
+                            <display>name</display>
+                        </template>
+                    </Model>
+                    <Required>Y</Required>
+                    <ValidationMessage>Please select a valid child profile.</ValidationMessage>
+                </profile>
+                <ip_address type="NetworkField">
+                    <NetMaskAllowed>N</NetMaskAllowed>
+                    <AddressFamily>ipv4</AddressFamily>
+                    <Required>Y</Required>
+                </ip_address>
+                <mac_address type="MacAddressField">
+                    <Required>N</Required>
+                </mac_address>
+                <tracked_hostname type="TextField">
+                    <Required>N</Required>
+                </tracked_hostname>
+                <mac_history type="CSVListField">
+                    <Required>N</Required>
+                </mac_history>
+                <auto_track_mac type="BooleanField">
+                    <default>1</default>
+                    <Required>Y</Required>
+                </auto_track_mac>
+                <dhcp_reservation type="BooleanField">
+                    <default>1</default>
+                    <Required>Y</Required>
+                </dhcp_reservation>
+                <description type="DescriptionField">
+                    <Required>N</Required>
+                </description>
+            </device>
+        </devices>
+        <schedules>
+            <schedule type="ArrayField">
+                <enabled type="BooleanField">
+                    <default>1</default>
+                    <Required>Y</Required>
+                </enabled>
+                <name type="TextField">
+                    <Required>Y</Required>
+                </name>
+                <profile type="ModelRelationField">
+                    <Model>
+                        <template>
+                            <source>OPNsense.KiddoGate.KiddoGate</source>
+                            <items>profiles.profile</items>
+                            <display>name</display>
+                        </template>
+                    </Model>
+                    <Required>Y</Required>
+                </profile>
+                <mode type="OptionField">
+                    <default>block</default>
+                    <OptionValues>
+                        <block>Bedtime / Offline Block (Block all internet during window)</block>
+                        <homework>Homework / Focus Window (Block games, video &amp; social media only)</homework>
+                        <allow_only>Allowed Window (Only allow internet during window)</allow_only>
+                    </OptionValues>
+                    <Required>Y</Required>
+                </mode>
+                <days type="OptionField">
+                    <default>mon,tue,wed,thu,fri,sat,sun</default>
+                    <Multiple>Y</Multiple>
+                    <OptionValues>
+                        <mon>Monday</mon>
+                        <tue>Tuesday</tue>
+                        <wed>Wednesday</wed>
+                        <thu>Thursday</thu>
+                        <fri>Friday</fri>
+                        <sat>Saturday</sat>
+                        <sun>Sunday</sun>
+                    </OptionValues>
+                    <Required>Y</Required>
+                </days>
+                <start_time type="TextField">
+                    <default>21:00</default>
+                    <Mask>/^([01][0-9]|2[0-3]):[0-5][0-9]$/</Mask>
+                    <ValidationMessage>Time must be in 24-hour HH:MM format (e.g. 21:00).</ValidationMessage>
+                    <Required>Y</Required>
+                </start_time>
+                <end_time type="TextField">
+                    <default>07:00</default>
+                    <Mask>/^([01][0-9]|2[0-3]):[0-5][0-9]$/</Mask>
+                    <ValidationMessage>Time must be in 24-hour HH:MM format (e.g. 07:00).</ValidationMessage>
+                    <Required>Y</Required>
+                </end_time>
+                <description type="DescriptionField">
+                    <Required>N</Required>
+                </description>
+            </schedule>
+        </schedules>
+        <services>
+            <service type="ArrayField">
+                <enabled type="BooleanField">
+                    <default>1</default>
+                    <Required>Y</Required>
+                </enabled>
+                <name type="TextField">
+                    <Required>Y</Required>
+                </name>
+                <category type="OptionField">
+                    <default>social</default>
+                    <OptionValues>
+                        <social>Social Media</social>
+                        <gaming>Gaming</gaming>
+                        <streaming>Video &amp; Streaming</streaming>
+                        <chat>Messaging &amp; Chat</chat>
+                        <adult>Adult &amp; Mature</adult>
+                        <shopping>Shopping</shopping>
+                        <custom>Custom</custom>
+                    </OptionValues>
+                    <Required>Y</Required>
+                </category>
+                <domains type="CSVListField">
+                    <Required>N</Required>
+                </domains>
+                <cidrs type="CSVListField">
+                    <Required>N</Required>
+                </cidrs>
+                <ports type="CSVListField">
+                    <Required>N</Required>
+                </ports>
+            </service>
+        </services>
+        <feeds>
+            <feed type="ArrayField">
+                <enabled type="BooleanField">
+                    <default>1</default>
+                    <Required>Y</Required>
+                </enabled>
+                <name type="TextField">
+                    <Required>Y</Required>
+                </name>
+                <category type="OptionField">
+                    <default>adult</default>
+                    <OptionValues>
+                        <adult>Adult &amp; Mature</adult>
+                        <gambling>Gambling &amp; Betting</gambling>
+                        <dating>Dating</dating>
+                        <piracy>Piracy &amp; Torrents</piracy>
+                        <social>Social Media</social>
+                        <gaming>Online Gaming</gaming>
+                        <streaming>Video &amp; Streaming</streaming>
+                        <chat>Messaging &amp; Chat</chat>
+                        <ai>AI Chatbots (Character.AI, ChatGPT)</ai>
+                        <vpn>VPN &amp; Proxies</vpn>
+                    </OptionValues>
+                    <Required>Y</Required>
+                </category>
+                <url type="UrlField">
+                    <Required>Y</Required>
+                </url>
+                <description type="DescriptionField">
+                    <Required>N</Required>
+                </description>
+            </feed>
+        </feeds>
+    </items>
+</model>
