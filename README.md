@@ -80,9 +80,9 @@ sh ./scripts/run-diagnostics.sh
 
 ---
 
-## Companion Projects
+## KiddoGate Ecosystem
 - **Website:** [kiddogate.com](https://kiddogate.com) • **Contact:** `hello@kiddogate.com`
-- **pfSense Port:** [`kiddogate-pfsense`](https://github.com/kiddogate/kiddogate-pfsense) (full API & WebApp parity for pfSense CE 2.7.2+/2.8+)
+- **Also Available For:** [`kiddogate-pfsense`](https://github.com/kiddogate/kiddogate-pfsense) (pfSense CE 2.7.2+/2.8+ with full API & WebApp parity)
 - **Native Companion App (Coming Soon):** Zero-config remote management & native push notifications via End-to-End Encrypted (E2EE) relay.
 
 ---
