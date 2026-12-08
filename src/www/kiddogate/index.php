@@ -27,10 +27,10 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="KiddoGate" />
   <meta name="theme-color" content="#f4f6fb" id="meta-theme-color" />
-  <link rel="manifest" href="/kiddogate/manifest.json?v=3" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/kiddogate/apple-touch-icon.png?v=3" />
-  <link rel="icon" type="image/png" sizes="180x180" href="/kiddogate/apple-touch-icon.png?v=3" />
-  <link rel="icon" type="image/svg+xml" href="/kiddogate/icon.svg?v=4" />
+  <link rel="manifest" href="/kiddogate/manifest.json?v=4" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/kiddogate/apple-touch-icon.png?v=4" />
+  <link rel="icon" type="image/png" sizes="180x180" href="/kiddogate/logo.png?v=1" />
+  <link rel="icon" type="image/svg+xml" href="/kiddogate/icon.svg?v=5" />
   <title>KiddoGate</title>
   <style>
     :root {

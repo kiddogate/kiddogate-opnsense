@@ -428,20 +428,22 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
 <body>
   <div class="card">
     <div style="display:flex; align-items:center; justify-content:center; gap:9px; margin-bottom:10px;">
-      <svg width="32" height="32" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg" style="border-radius:8px;">
+      <svg width="36" height="36" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
         <defs>
-          <linearGradient id="kgS" x1="28" y1="22" x2="98" y2="106" gradientUnits="userSpaceOnUse">
+          <linearGradient id="kgS" x1="20" y1="10" x2="108" y2="118" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color="#0ea5e9"/><stop offset="50%" stop-color="#14b8a6"/><stop offset="100%" stop-color="#22c55e"/>
           </linearGradient>
+          <mask id="kgC">
+            <rect width="128" height="128" fill="white"/>
+            <path d="M40 40 A32 32 0 0 1 88 40" stroke="black" stroke-width="7" stroke-linecap="round" fill="none"/>
+            <path d="M49 50 A20 20 0 0 1 79 50" stroke="black" stroke-width="7" stroke-linecap="round" fill="none"/>
+            <circle cx="63" cy="63" r="9.5" fill="black"/>
+            <path d="M41 94 L46 80 C48 75 52.5 72.5 58 72.5 H65 C62.8 76.2 62 80.5 63.6 85 C60.8 87.5 59.5 91.2 59.5 96.5 V107.5 C51.5 103.8 45 99.5 41 94 Z" fill="black"/>
+            <circle cx="77" cy="76.5" r="7" fill="black"/>
+            <path d="M64.5 107.5 V97.5 C64.5 89.5 69.5 85 77 85 C83.8 85 88.2 88.8 89.5 94 C85 99.5 75.2 104.5 64.5 107.5 Z" fill="black"/>
+          </mask>
         </defs>
-        <rect width="128" height="128" rx="28" fill="#111c2d"/>
-        <path d="M64 18 C67 18 92 27 95 30 C98 33 98 37 98 42 V64 C98 85 83 100 64 109 C45 100 30 85 30 64 V42 C30 37 30 33 33 30 C36 27 61 18 64 18 Z" fill="url(#kgS)"/>
-        <path d="M44 43 A26 26 0 0 1 84 43" stroke="#111c2d" stroke-width="5.5" stroke-linecap="round"/>
-        <path d="M51 51 A17 17 0 0 1 77 51" stroke="#111c2d" stroke-width="5.5" stroke-linecap="round"/>
-        <circle cx="63" cy="61" r="7.5" fill="#111c2d"/>
-        <path d="M46 86 L50 75 C51.5 71 55 69 59.5 69 H65 C63.2 72 62.5 75.5 63.8 79 C61.5 81 60.5 84 60.5 88 V97 C54 94 49 90.5 46 86 Z" fill="#111c2d"/>
-        <circle cx="74.5" cy="72" r="5.5" fill="#111c2d"/>
-        <path d="M64.5 97 V89 C64.5 82.5 68.5 79 74.5 79 C80 79 83.5 82 84.5 86 C81 90.5 73 94.5 64.5 97 Z" fill="#111c2d"/>
+        <path d="M64 8 C68 8 99 19 103 23 C107 27 107 32 107 38 V66 C107 93 88 112 64 123 C40 112 21 93 21 66 V38 C21 32 21 27 25 23 C29 19 60 8 64 8 Z" fill="url(#kgS)" mask="url(#kgC)"/>
       </svg>
       <div style="font-size:18px; font-weight:800; letter-spacing:-0.01em; color:#f8fafc;">Kiddo<span style="color:#38bdf8;">Gate</span></div>
     </div>
