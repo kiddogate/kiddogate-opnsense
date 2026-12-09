@@ -160,7 +160,10 @@ def create_access_request(client_ip: str, profile_uid: str, profile_name: str, d
         if wh_fn:
             req_lbl = "+30 min" if clean_req_type == "extra_30" else ("Resume/Unblock" if clean_req_type == "unblock" else "+15 min")
             wh_msg = f"{profile_name or 'Child'} ({device_name or client_ip}) requested {req_lbl}" + (f" for {clean_host}" if clean_host else "") + (f": \"{clean_note}\"" if clean_note else "")
-            wh_fn("KiddoGate Access Request", wh_msg, False)
+            try:
+                wh_fn("KiddoGate Access Request", wh_msg, False, "access_requests")
+            except TypeError:
+                wh_fn("KiddoGate Access Request", wh_msg, False)
     except Exception:
         pass
     return {"result": "ok", "id": req_id, "message": "Request sent to your parent!"}

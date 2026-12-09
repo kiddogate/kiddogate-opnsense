@@ -89,6 +89,17 @@ ALLOWED_REMOTE_ACTIONS = {
     "update_feeds",
     "register_push_token",
     "test_push",
+    "get_push_prefs",
+    "save_push_prefs",
+}
+
+DEFAULT_PUSH_PREFS: Dict[str, bool] = {
+    "access_requests": True,
+    "new_devices": True,
+    "quotas": True,
+    "blocked_attempts": True,
+    "activity_started": False,
+    "security_alerts": True,
 }
 
 
@@ -649,19 +660,23 @@ class RelayDispatcher:
             resp_payload = {"result": "error", "message": f"Action not permitted remotely: {action}"}
         elif action == "register_push_token":
             resp_payload = self._save_push_token(phone_id, params)
+        elif action == "get_push_prefs":
+            resp_payload = self._get_push_prefs(phone_id)
+        elif action == "save_push_prefs":
+            resp_payload = self._save_push_prefs(phone_id, params)
         elif action == "test_push":
             resp_payload = send_encrypted_push_to_paired_phones(
                 title="🔔 KiddoGate Test Alert",
-                body="End-to-End Encrypted push notifications are working!",
+                body="Encrypted push notifications are working!",
                 event_type="test",
                 target_phone_id=phone_id,
                 sync_wait=True,
             )
-        elif action == "bootstrap_lite" and _FAST_BOOTSTRAP_HOOK is not None:
+        elif action in ("bootstrap_lite", "bootstrap") and _FAST_BOOTSTRAP_HOOK is not None:
             try:
-                resp_payload = _FAST_BOOTSTRAP_HOOK()
+                resp_payload = _FAST_BOOTSTRAP_HOOK(include_activity=(action == "bootstrap"))
             except Exception as exc:
-                _log(f"Fast bootstrap_lite fallback to PHP: {exc}")
+                _log(f"Fast {action} fallback to PHP: {exc}")
                 resp_payload = self.action_executor(action, params)
         else:
             resp_payload = self.action_executor(action, params)
@@ -685,6 +700,37 @@ class RelayDispatcher:
             phones[phone_id]["last_seen"] = int(time.time())
             _atomic_write_json(self.phones_path, phones, mode=0o600)
             return {"result": "ok"}
+        return {"result": "error", "message": "Phone not found"}
+
+    def _get_push_prefs(self, phone_id: str) -> Dict[str, Any]:
+        phones = _read_json(self.phones_path, {})
+        if isinstance(phones, dict) and phone_id in phones:
+            saved = phones[phone_id].get("push_prefs")
+            merged = dict(DEFAULT_PUSH_PREFS)
+            if isinstance(saved, dict):
+                for k in DEFAULT_PUSH_PREFS:
+                    if k in saved:
+                        merged[k] = bool(saved[k])
+            return {"result": "ok", "prefs": merged}
+        return {"result": "error", "message": "Phone not found"}
+
+    def _save_push_prefs(self, phone_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        phones = _read_json(self.phones_path, {})
+        if isinstance(phones, dict) and phone_id in phones:
+            raw_prefs = params.get("prefs") if isinstance(params.get("prefs"), dict) else params
+            cur = dict(DEFAULT_PUSH_PREFS)
+            existing = phones[phone_id].get("push_prefs")
+            if isinstance(existing, dict):
+                for k in DEFAULT_PUSH_PREFS:
+                    if k in existing:
+                        cur[k] = bool(existing[k])
+            for k in DEFAULT_PUSH_PREFS:
+                if k in raw_prefs:
+                    cur[k] = bool(raw_prefs[k])
+            phones[phone_id]["push_prefs"] = cur
+            phones[phone_id]["last_seen"] = int(time.time())
+            _atomic_write_json(self.phones_path, phones, mode=0o600)
+            return {"result": "ok", "prefs": cur}
         return {"result": "error", "message": "Phone not found"}
 
 
@@ -722,8 +768,16 @@ def send_encrypted_push_to_paired_phones(
         if target_phone_id and pid != target_phone_id:
             continue
         tok = str(p.get("push_token") or "").strip()
-        if tok:
-            targets.append((pid, p, tok))
+        if not tok:
+            continue
+        if event_type != "test" and event_type in DEFAULT_PUSH_PREFS:
+            saved_p = p.get("push_prefs")
+            enabled = DEFAULT_PUSH_PREFS[event_type]
+            if isinstance(saved_p, dict) and event_type in saved_p:
+                enabled = bool(saved_p[event_type])
+            if not enabled:
+                continue
+        targets.append((pid, p, tok))
 
     if not targets:
         return {"result": "skipped", "reason": "No push tokens registered yet"}

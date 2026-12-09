@@ -188,6 +188,20 @@ function pcLogSecurityAlert($ip, $msg) {
         @flock($fp, LOCK_UN);
     }
     @fclose($fp);
+
+    // Rate-limited encrypted push alert for Failed Parent Sign-In (once per 5 min)
+    $rlFile = '/tmp/kg_signin_push.ts';
+    $now = time();
+    $lastPush = file_exists($rlFile) ? (int)trim((string)@file_get_contents($rlFile)) : 0;
+    if ($now - $lastPush >= 300) {
+        @file_put_contents($rlFile, (string)$now);
+        try {
+            $b = new Backend();
+            $b->configdpRun('kiddogate notify', ['Failed Parent Sign-In', $msg . ' (IP: ' . $ip . ')'], true);
+        } catch (\Throwable $e) {
+            // ignore push failure
+        }
+    }
 }
 
 // Server-side sign-out endpoint (clears HttpOnly cookie cleanly)

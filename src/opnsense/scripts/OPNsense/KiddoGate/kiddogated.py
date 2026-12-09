@@ -2488,11 +2488,12 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                     f"{d_host} ({a_ip}, MAC {a_mac}) � {mode_desc}. Approve or assign in Devices.",
                     log_enabled
                 )
-                if (cfg["general"].get("webhook_url") or "").strip():
+                if (cfg["general"].get("webhook_url") or "").strip() or cfg["general"].get("remote_relay_enabled") == "1":
                     send_webhook_notification(
                         "New Device Alert" if q_prof_uid == "__alert_only__" else "New Device Quarantined",
-                        f"{d_host} ({a_ip}, MAC {a_mac}) joined Wi-Fi ({mode_desc}). Open KiddoGate ? Devices to trust or assign.",
-                        sync_wait=False
+                        f"{d_host} ({a_ip}, MAC {a_mac}) joined Wi-Fi ({mode_desc}). Open KiddoGate -> Devices to trust or assign.",
+                        sync_wait=False,
+                        event_type="new_devices",
                     )
         if len(q_notified) > 200:
             for old_m, _ in sorted(q_notified.items(), key=lambda kv: kv[1])[:-150]:
@@ -2679,6 +2680,19 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                 a_exceeded = (limit_m > 0) and (a_used_sec >= limit_m * 60) and not is_unlocked
                 if a_exceeded and a_id not in eff_services:
                     eff_services.append(a_id)
+                if elapsed_sec > 0 and a_exceeded:
+                    q_noti = state.setdefault("push_quota_notified", {})
+                    app_k = f"{today_str}:{uid}:app:{a_id}"
+                    if app_k not in q_noti:
+                        q_noti[app_k] = int(now_ts)
+                        app_disp = BUILTIN_SERVICES.get(a_id, {}).get("name") or a_id.title()
+                        if (cfg["general"].get("webhook_url") or "").strip() or cfg["general"].get("remote_relay_enabled") == "1":
+                            send_webhook_notification(
+                                f"App Limit Reached: {prof['name']}",
+                                f"{prof['name']} hit their {limit_m}m daily limit for {app_disp}.",
+                                sync_wait=False,
+                                event_type="quotas",
+                            )
                 app_quotas_status.append({
                     "app": a_id,
                     "used_minutes": a_used_min,
@@ -2695,6 +2709,37 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
             temp_bypass_until_str = datetime.datetime.fromtimestamp(bypass_ts).strftime("%H:%M")
         elif uid in bypass_map:
             del bypass_map[uid]
+
+        # Push notifications for Daily Quota 15-min warning & 100% reached (once per day per profile)
+        if elapsed_sec > 0 and prof["enabled"] == "1" and effective_quota_min > 0:
+            q_noti = state.setdefault("push_quota_notified", {})
+            # Prune previous days' keys
+            for old_qk in [k for k in list(q_noti.keys()) if not k.startswith(today_str + ":")]:
+                q_noti.pop(old_qk, None)
+            has_push_channel = bool((cfg["general"].get("webhook_url") or "").strip()) or cfg["general"].get("remote_relay_enabled") == "1"
+            if has_push_channel:
+                rem_sec = (effective_quota_min * 60) - used_sec
+                if effective_quota_min >= 20 and 0 < rem_sec <= 900:
+                    w_key = f"{today_str}:{uid}:warn15"
+                    if w_key not in q_noti:
+                        q_noti[w_key] = int(now_ts)
+                        rem_m = max(1, int(round(rem_sec / 60.0)))
+                        send_webhook_notification(
+                            f"Screen Time Warning: {prof['name']}",
+                            f"{prof['name']} has ~{rem_m} min of daily screen time remaining.",
+                            sync_wait=False,
+                            event_type="quotas",
+                        )
+                elif used_sec >= (effective_quota_min * 60):
+                    r_key = f"{today_str}:{uid}:reached"
+                    if r_key not in q_noti:
+                        q_noti[r_key] = int(now_ts)
+                        send_webhook_notification(
+                            f"Daily Limit Reached: {prof['name']}",
+                            f"{prof['name']} used all {effective_quota_min}m of daily screen time — internet paused.",
+                            sync_wait=False,
+                            event_type="quotas",
+                        )
 
         # Determine effective state
         if prof["enabled"] != "1":
@@ -4006,7 +4051,10 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
     log_enabled = cfg["general"].get("log_blocks", "1") == "1"
     alert_webhook_on = (
         cfg["general"].get("suricata_alert_webhook", "1") == "1"
-        and bool((cfg["general"].get("webhook_url") or "").strip())
+        and (
+            bool((cfg["general"].get("webhook_url") or "").strip())
+            or cfg["general"].get("remote_relay_enabled") == "1"
+        )
     )
     behavioral_on = cfg["general"].get("behavioral_alerts", "1") == "1"
     local_router_ips_suri = set(get_opnsense_local_interface_ips()) if behavioral_on else set()
@@ -4023,7 +4071,7 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
     )
     new_blocks_count = 0
 
-    def _maybe_push_suricata_alert(profile_name: str, title: str, message: str, dedupe_key: str, cooldown: int = 300) -> None:
+    def _maybe_push_suricata_alert(profile_name: str, title: str, message: str, dedupe_key: str, cooldown: int = 300, event_type: str = "security_alerts") -> None:
         if not alert_webhook_on:
             return
         last_sent = float(webhook_rl.get(dedupe_key, 0))
@@ -4034,7 +4082,7 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
             oldest_k = sorted(webhook_rl.items(), key=lambda kv: kv[1])[:-80]
             for k_o, _ in oldest_k:
                 webhook_rl.pop(k_o, None)
-        send_webhook_notification(title, message, sync_wait=False)
+        send_webhook_notification(title, message, sync_wait=False, event_type=event_type)
 
     # Helper: passively infer OS family, friendly device label, and app tags from Suricata HTTP User-Agent + TLS/QUIC SNI
     # Runs for ALL private LAN IPs so unknown / randomized-MAC devices get rich Layer-7 identification!
@@ -4382,7 +4430,8 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                                         f"Activity: {pol['profile_name']} � {app_lbl}",
                                         f"{dev_lbl} started an active {app_lbl} session ({mb_val} MB).",
                                         act_key,
-                                        cooldown=7200
+                                        cooldown=7200,
+                                        event_type="activity_started",
                                     )
                                     webhook_rl[act_key] = int(now_ts)
                             # Behavioral Detector #2: Abnormal External Upload (>=100 MB to non-cloud-backup dest, 1h cooldown)
@@ -4479,7 +4528,8 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                                             f"Suspicious Site: {pol['profile_name']}",
                                             f"{dev_lbl} visited {base_susp} ({s_lbl}) — review in KiddoGate Activity.",
                                             f"susp:{pol['uid']}:{base_susp}",
-                                            cooldown=600
+                                            cooldown=600,
+                                            event_type="blocked_attempts",
                                         )
 
                 if matched_reason:
@@ -4531,7 +4581,8 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                                 f"Bypass Blocked: {pol['profile_name']}",
                                 f"{dev_lbl} attempted {matched_reason} ({matched_sni}) — auto-blocked.",
                                 f"bypass:{pol['uid']}:{matched_reason}",
-                                cooldown=300
+                                cooldown=300,
+                                event_type="blocked_attempts",
                             )
                 elif matched_sni and "." in matched_sni:
                     # Record allowed Layer-7 TLS/QUIC SNI usage for Top Sites & Apps Today + Per-App Time Quotas + Bandwidth!
@@ -4641,6 +4692,66 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
 SYNC_LOCK_PATH = "/var/run/kiddogate_sync.lock"
 
 
+def check_high_priority_dns_block_pushes(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None:
+    """Send rate-limited push alerts for high-priority DNS blocks (Adult, Gambling, VPN, Private Relay)."""
+    has_push = bool((cfg["general"].get("webhook_url") or "").strip()) or cfg["general"].get("remote_relay_enabled") == "1"
+    if not has_push or not os.path.exists("/var/unbound/data/unbound.duckdb"):
+        return
+    ip_to_prof: Dict[str, Tuple[str, str, Set[str]]] = {}
+    for uid, prof in evaluated.items():
+        if prof.get("effective_state") == "disabled":
+            continue
+        hi_cats = set(prof.get("effective_blocked_categories", [])) & {"adult", "gambling", "vpn", "dating", "piracy"}
+        for ip in prof.get("device_ips", []):
+            ip_to_prof[ip] = (uid, prof["name"], hi_cats)
+    if not ip_to_prof:
+        return
+    now_ts = time.time()
+    dns_rl = state.setdefault("push_dns_rl", {})
+    try:
+        import duckdb  # type: ignore
+        con = duckdb.connect("/var/unbound/data/unbound.duckdb", read_only=True)
+        ips_list = list(ip_to_prof.keys())
+        placeholders = ",".join("?" for _ in ips_list)
+        rows = con.execute(
+            f"SELECT client, domain FROM query WHERE rcode = 3 AND time >= ? AND client IN ({placeholders}) ORDER BY time DESC LIMIT 80",
+            [int(now_ts) - 65] + ips_list,
+        ).fetchall()
+        con.close()
+    except Exception:
+        return
+    private_relay_doms = {"mask.icloud.com", "mask-h2.icloud.com", "mask-api.icloud.com", "mask.apple-dns.net"}
+    for c_ip, dom in rows:
+        q = str(dom or "").lower().strip().rstrip(".")
+        if not q or c_ip not in ip_to_prof:
+            continue
+        uid, p_name, hi_cats = ip_to_prof[c_ip]
+        reason = ""
+        if any(q == pr or q.endswith("." + pr) for pr in private_relay_doms):
+            reason = "Apple Private Relay Bypass"
+        else:
+            for cat_k in hi_cats:
+                cat_doms = BUILTIN_CATEGORIES.get(cat_k, [])
+                if any(q == cd or q.endswith("." + cd) for cd in cat_doms):
+                    reason = f"Category: {cat_k.title()}"
+                    break
+        if not reason:
+            continue
+        rl_key = f"{uid}:{reason}"
+        if now_ts - float(dns_rl.get(rl_key, 0)) < 1800:
+            continue
+        dns_rl[rl_key] = int(now_ts)
+        if len(dns_rl) > 100:
+            for old_k, _ in sorted(dns_rl.items(), key=lambda kv: kv[1])[:-80]:
+                dns_rl.pop(old_k, None)
+        send_webhook_notification(
+            f"Blocked Attempt: {p_name}",
+            f"{p_name} tried to reach {q} ({reason}) — blocked by DNS.",
+            sync_wait=False,
+            event_type="blocked_attempts",
+        )
+
+
 def run_sync_cycle(elapsed_sec: int = 0) -> Dict:
     lock_fd = None
     try:
@@ -4659,6 +4770,8 @@ def run_sync_cycle(elapsed_sec: int = 0) -> Dict:
             subprocess.run(["/usr/local/sbin/configctl", "ids", "restart"],
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         process_suricata_eve(cfg, evaluated, state)
+        if elapsed_sec > 0:
+            check_high_priority_dns_block_pushes(cfg, evaluated, state)
         sync_pf_firewall(cfg, evaluated, state)
         sync_unbound_dns(cfg, evaluated, state)
         save_state(state)
@@ -5130,9 +5243,10 @@ def register_dhcp_reservation(ip_str: str, mac_str: str, name_str: str) -> Dict:
         return {"result": "failed", "reason": str(exc)}
 
 
-def send_webhook_notification(title: str, message: str, sync_wait: bool = False) -> Dict:
+def send_webhook_notification(title: str, message: str, sync_wait: bool = False, event_type: str = "security_alerts") -> Dict:
     """
-    Send an optional HTTPS webhook notification (ntfy.sh, Discord, Slack, or generic JSON).
+    Send an optional HTTPS webhook notification (ntfy.sh, Discord, Slack, or generic JSON)
+    and/or encrypted push notification to paired native mobile apps.
     SSRF-guarded via is_safe_public_https_url(); runs asynchronously by default so enforcement never blocks.
     """
     cfg = load_config()
@@ -5142,7 +5256,7 @@ def send_webhook_notification(title: str, message: str, sync_wait: bool = False)
             send_encrypted_push_to_paired_phones(
                 title=title,
                 body=message,
-                event_type="security_alert",
+                event_type=event_type,
                 relay_ws_url=cfg["general"].get("remote_relay_url", ""),
                 sync_wait=False,
             )
@@ -5244,7 +5358,7 @@ def run_daemon(pidfile: str) -> None:
     try:
         from kiddogate.relay import RelayClientThread, register_fast_bootstrap_hook
 
-        def _fast_bootstrap_lite():
+        def _fast_bootstrap(include_activity=False):
             cfg_f = load_config()
             st_f = load_state()
             ev_f = evaluate_profiles(cfg_f, st_f, elapsed_sec=0)
@@ -5301,6 +5415,12 @@ def run_daemon(pidfile: str) -> None:
                     "start_time": s_obj.get("start_time", ""),
                     "end_time": s_obj.get("end_time", ""),
                 })
+            act_payload = None
+            if include_activity:
+                try:
+                    act_payload = get_activity_logs_payload()
+                except Exception:
+                    act_payload = {"events": [], "history": [], "dates": []}
             return {
                 "result": "ok",
                 "platform": "opnsense",
@@ -5315,10 +5435,10 @@ def run_daemon(pidfile: str) -> None:
                 "devices": dev_list,
                 "schedules": sched_list,
                 "general": cfg_f.get("general", {}),
-                "activity": None,
+                "activity": act_payload,
             }
 
-        register_fast_bootstrap_hook(_fast_bootstrap_lite)
+        register_fast_bootstrap_hook(_fast_bootstrap)
 
         def _get_relay_cfg():
             c = load_config()
