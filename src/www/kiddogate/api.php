@@ -541,7 +541,7 @@ switch ($action) {
             $node->paused_until = ($paused && $duration > 0) ? date('Y-m-d H:i:s', time() + ($duration * 60)) : '';
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -558,7 +558,7 @@ switch ($action) {
             $node->homework_until = ($hw && $duration > 0) ? date('Y-m-d H:i:s', time() + ($duration * 60)) : '';
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -628,7 +628,7 @@ switch ($action) {
             }
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok', 'uuid' => $uuid]);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -703,7 +703,7 @@ switch ($action) {
                 $safeDhcpName = ltrim(preg_replace('/[^a-zA-Z0-9-]/', '-', $name), '-') ?: 'device';
                 $backend->configdpRun('kiddogate reserve_dhcp', [$ip, $mac, substr($safeDhcpName, 0, 48)]);
             }
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -744,7 +744,7 @@ switch ($action) {
                 $safeDhcpName = ltrim(preg_replace('/[^a-zA-Z0-9-]/', '-', (string)$node->name), '-') ?: 'device';
                 $backend->configdpRun('kiddogate reserve_dhcp', [$newIp, $newMac, substr($safeDhcpName, 0, 48)]);
             }
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -756,7 +756,7 @@ switch ($action) {
         if (!empty($uuid) && $mdl->devices->device->del($uuid)) {
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -776,7 +776,7 @@ switch ($action) {
             }
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode([
                 'result' => 'ok',
                 'uuid' => $uuid,
@@ -844,7 +844,7 @@ switch ($action) {
             }
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -856,7 +856,7 @@ switch ($action) {
         if (!empty($uuid) && $mdl->schedules->schedule->del($uuid)) {
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -910,7 +910,7 @@ switch ($action) {
         }
         $mdl->serializeToConfig();
         Config::getInstance()->save();
-        $backend->configdRun('kiddogate sync');
+        $backend->configdRun('kiddogate sync', true);
         echo json_encode(['result' => 'ok']);
         break;
 
@@ -946,7 +946,7 @@ switch ($action) {
                     $targetNode->custom_allowed_domains = implode(',', $existing);
                     $mdl->serializeToConfig();
                     Config::getInstance()->save();
-                    $backend->configdRun('kiddogate sync');
+                    $backend->configdRun('kiddogate sync', true);
                 }
                 echo json_encode(['result' => 'ok', 'domain' => $domain]);
             } else {
@@ -982,7 +982,7 @@ switch ($action) {
                 $targetNode->custom_allowed_domains = implode(',', $allowed);
                 $mdl->serializeToConfig();
                 Config::getInstance()->save();
-                $backend->configdRun('kiddogate sync');
+                $backend->configdRun('kiddogate sync', true);
                 echo json_encode(['result' => 'ok', 'domain' => $domain]);
             } else {
                 echo json_encode(['result' => 'failed']);
@@ -1175,7 +1175,7 @@ switch ($action) {
         }
         $mdl->serializeToConfig();
         Config::getInstance()->save();
-        $backend->configdRun('kiddogate sync');
+        $backend->configdRun('kiddogate sync', true);
         echo json_encode(['result' => 'ok', 'profiles_imported' => $importedProfiles, 'schedules_imported' => $importedSchedules]);
         break;
 
@@ -1203,8 +1203,7 @@ switch ($action) {
     case 'create_pairing_qr':
         $serverIp = trim((string)($_SERVER['SERVER_ADDR'] ?? '192.168.1.1'));
         $safeHost = filter_var($serverIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false ? $serverIp : '192.168.1.1';
-        $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-        $lanUrl = $scheme . '://' . $safeHost . '/kiddogate/api.php';
+        $lanUrl = 'http://' . $safeHost . ':8088';
         $relayUrl = trim((string)$mdl->general->remote_relay_url) ?: 'wss://relay.kiddogate.com/v1/router/ws';
         echo json_encode(pcRunRelayCli(['--create-pairing', '--lan-url', $lanUrl, '--relay-url', $relayUrl]));
         break;

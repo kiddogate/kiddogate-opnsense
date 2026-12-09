@@ -805,11 +805,12 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
           <button type="button" class="btn btn-sm btn-brand" onclick="generatePairingQr()">📷 Pair Mobile App</button>
           <button type="button" class="btn btn-sm btn-ghost" onclick="loadRelayStatus()">🔄 Refresh</button>
         </div>
-        <div id="relay-pairing-box" class="hidden" style="margin-top:10px; padding:10px; border-radius:12px; background:var(--surface-alt); border:1px solid var(--border);">
-          <div style="font-weight:700; font-size:0.8rem; margin-bottom:6px;">⏱️ One-Time Pairing Code (valid 90s on Home Wi-Fi)</div>
-          <textarea id="relay-pairing-code" readonly rows="3" class="form-control" style="font-family:monospace; font-size:0.7rem; word-break:break-all;"></textarea>
-          <div style="display:flex; gap:8px; margin-top:6px;">
-            <button type="button" class="btn btn-sm btn-ghost" onclick="copyPairingCode()">📋 Copy Pairing Code</button>
+        <div id="relay-pairing-box" class="hidden" style="margin-top:10px; padding:12px; border-radius:12px; background:var(--surface-alt); border:1px solid var(--border); text-align:center;">
+          <div style="font-weight:700; font-size:0.8rem; margin-bottom:8px;">⏱️ Scan with KiddoGate Mobile App (valid 90s on Home Wi-Fi)</div>
+          <div id="relay-qr-svg" style="display:inline-block; background:#ffffff; padding:10px; border-radius:12px; margin-bottom:10px;"></div>
+          <textarea id="relay-pairing-code" readonly rows="2" class="form-control" style="font-family:monospace; font-size:0.7rem; word-break:break-all; text-align:left;"></textarea>
+          <div style="display:flex; gap:8px; margin-top:6px; justify-content:center;">
+            <button type="button" class="btn btn-sm btn-ghost" onclick="copyPairingCode()">📋 Copy Code</button>
             <button type="button" class="btn btn-sm btn-ghost" onclick="document.getElementById('relay-pairing-box').classList.add('hidden')">Close</button>
           </div>
         </div>
@@ -3179,17 +3180,133 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       }
     }
 
+    function generateLocalQrSvg(text) {
+      const bytes = [];
+      for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        if (c < 128) bytes.push(c);
+        else if (c < 2048) bytes.push(192 | (c >> 6), 128 | (c & 63));
+        else bytes.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63));
+      }
+      const VERS = [
+        [1, 26, 19, 7, 1, []],
+        [2, 44, 34, 10, 1, [6, 18]],
+        [3, 70, 55, 15, 1, [6, 22]],
+        [4, 100, 80, 20, 1, [6, 26]],
+        [5, 134, 108, 26, 1, [6, 30]],
+        [6, 172, 136, 18, 2, [6, 34]]
+      ];
+      let vInfo = VERS[VERS.length - 1];
+      for (let vIdx = 0; vIdx < VERS.length; vIdx++) {
+        if (bytes.length + 2 <= VERS[vIdx][2]) { vInfo = VERS[vIdx]; break; }
+      }
+      const ver = vInfo[0], dataCap = vInfo[2], ecLen = vInfo[3], numBlocks = vInfo[4], align = vInfo[5];
+      const size = ver * 4 + 17;
+      const bits = [];
+      const pushBits = (val, len) => { for (let b = len - 1; b >= 0; b--) bits.push((val >> b) & 1); };
+      pushBits(4, 4);
+      pushBits(bytes.length, 8);
+      for (let i = 0; i < bytes.length; i++) pushBits(bytes[i], 8);
+      const maxBits = dataCap * 8;
+      pushBits(0, Math.min(4, maxBits - bits.length));
+      while (bits.length % 8 !== 0) bits.push(0);
+      const dataWords = [];
+      for (let i = 0; i < bits.length; i += 8) {
+        let w = 0;
+        for (let b = 0; b < 8; b++) w = (w << 1) | bits[i + b];
+        dataWords.push(w);
+      }
+      let padByte = 0xEC;
+      while (dataWords.length < dataCap) { dataWords.push(padByte); padByte ^= (0xEC ^ 0x11); }
+      const gfExp = new Array(512), gfLog = new Array(256);
+      let x = 1;
+      for (let i = 0; i < 255; i++) { gfExp[i] = x; gfLog[x] = i; x <<= 1; if (x & 256) x ^= 0x11D; }
+      for (let i = 255; i < 512; i++) gfExp[i] = gfExp[i - 255];
+      const gfMul = (a, b) => (a === 0 || b === 0) ? 0 : gfExp[gfLog[a] + gfLog[b]];
+      let gen = [1];
+      for (let i = 0; i < ecLen; i++) {
+        const nextG = new Array(gen.length + 1).fill(0);
+        for (let j = 0; j < gen.length; j++) { nextG[j] ^= gen[j]; nextG[j + 1] ^= gfMul(gen[j], gfExp[i]); }
+        gen = nextG;
+      }
+      const shortBlockLen = Math.floor(dataCap / numBlocks), numLongBlocks = dataCap % numBlocks, numShortBlocks = numBlocks - numLongBlocks;
+      const dataBlocks = [], ecBlocks = [];
+      let offset = 0;
+      for (let b = 0; b < numBlocks; b++) {
+        const bLen = shortBlockLen + (b >= numShortBlocks ? 1 : 0);
+        const blk = dataWords.slice(offset, offset + bLen);
+        offset += bLen;
+        dataBlocks.push(blk);
+        const rem = new Array(ecLen).fill(0);
+        for (let i = 0; i < blk.length; i++) {
+          const factor = blk[i] ^ rem[0]; rem.shift(); rem.push(0);
+          for (let j = 0; j < ecLen; j++) rem[j] ^= gfMul(gen[j + 1], factor);
+        }
+        ecBlocks.push(rem);
+      }
+      const finalWords = [], maxBlkLen = shortBlockLen + (numLongBlocks > 0 ? 1 : 0);
+      for (let i = 0; i < maxBlkLen; i++) for (let b = 0; b < numBlocks; b++) if (i < dataBlocks[b].length) finalWords.push(dataBlocks[b][i]);
+      for (let i = 0; i < ecLen; i++) for (let b = 0; b < numBlocks; b++) finalWords.push(ecBlocks[b][i]);
+      const mat = [], isFunc = [];
+      for (let r = 0; r < size; r++) { mat.push(new Array(size).fill(0)); isFunc.push(new Array(size).fill(false)); }
+      const setFunc = (r, c, val) => { if (r >= 0 && r < size && c >= 0 && c < size) { mat[r][c] = val ? 1 : 0; isFunc[r][c] = true; } };
+      const drawFinder = (row, col) => {
+        for (let dr = -1; dr <= 7; dr++) for (let dc = -1; dc <= 7; dc++) {
+          const v = (dr >= 0 && dr <= 6 && (dc === 0 || dc === 6)) || (dc >= 0 && dc <= 6 && (dr === 0 || dr === 6)) || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4);
+          setFunc(row + dr, col + dc, v);
+        }
+      };
+      drawFinder(0, 0); drawFinder(0, size - 7); drawFinder(size - 7, 0);
+      for (let i = 0; i < align.length; i++) for (let j = 0; j < align.length; j++) {
+        if ((i === 0 && j === 0) || (i === 0 && j === align.length - 1) || (i === align.length - 1 && j === 0)) continue;
+        for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) setFunc(align[i] + dr, align[j] + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+      }
+      for (let i = 8; i < size - 8; i++) { if (!isFunc[6][i]) setFunc(6, i, i % 2 === 0); if (!isFunc[i][6]) setFunc(i, 6, i % 2 === 0); }
+      setFunc(size - 8, 8, true);
+      for (let i = 0; i <= 8; i++) { if (i !== 6) { isFunc[8][i] = true; isFunc[i][8] = true; } if (i < 8) isFunc[8][size - 1 - i] = true; if (i < 7) isFunc[size - 1 - i][8] = true; }
+      let bitIdx = 0, totalBits = finalWords.length * 8, upward = true;
+      for (let right = size - 1; right >= 1; right -= 2) {
+        if (right === 6) right = 5;
+        for (let vert = 0; vert < size; vert++) {
+          const r = upward ? (size - 1 - vert) : vert;
+          for (let j = 0; j < 2; j++) {
+            const c = right - j;
+            if (!isFunc[r][c]) {
+              let bit = 0;
+              if (bitIdx < totalBits) { bit = (finalWords[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1; bitIdx++; }
+              if ((r + c) % 2 === 0) bit ^= 1;
+              mat[r][c] = bit;
+            }
+          }
+        }
+        upward = !upward;
+      }
+      const fmt = 0x77C4;
+      const fCoords1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+      for (let i = 0; i < 15; i++) {
+        const b = (fmt >> (14 - i)) & 1;
+        mat[fCoords1[i][0]][fCoords1[i][1]] = b;
+        if (i < 7) mat[size - 1 - i][8] = b; else mat[8][size - 15 + i] = b;
+      }
+      const rects = [];
+      for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (mat[r][c]) rects.push('<rect x="' + (c + 2) + '" y="' + (r + 2) + '" width="1" height="1" fill="#0f172a"/>');
+      const dim = size + 4;
+      return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + dim + ' ' + dim + '" width="210" height="210" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#ffffff"/>' + rects.join('') + '</svg>';
+    }
+
     async function generatePairingQr() {
       const res = await apiCall('create_pairing_qr', {});
       if (res && res.result === 'ok' && res.pairing) {
         const box = document.getElementById('relay-pairing-box');
         const ta = document.getElementById('relay-pairing-code');
-        const encoded = 'kiddogate://pair?data=' + encodeURIComponent(btoa(JSON.stringify(res.pairing)));
-        if (ta) ta.value = encoded;
+        const qrEl = document.getElementById('relay-qr-svg');
+        const uri = res.pairing.short_uri || ('kiddogate://pair?data=' + encodeURIComponent(btoa(JSON.stringify(res.pairing))));
+        if (ta) ta.value = uri;
+        if (qrEl) qrEl.innerHTML = generateLocalQrSvg(uri);
         if (box) box.classList.remove('hidden');
-        showToast('90-second pairing code generated');
+        showToast('90-second pairing QR ready');
       } else {
-        showToast((res && res.message) || 'Failed to create pairing code');
+        showToast((res && res.message) || 'Failed to create pairing QR');
       }
     }
 

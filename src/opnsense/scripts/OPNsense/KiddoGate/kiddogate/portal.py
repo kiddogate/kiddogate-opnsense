@@ -682,7 +682,65 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
                 return
 
             parsed = urllib.parse.urlparse(self.path)
-            if (parsed.path or "").lower() != "/request":
+            path_l = (parsed.path or "").lower()
+
+            # Native Mobile App LAN Pairing & E2EE RPC (no self-signed HTTPS cert errors on iOS/Android;
+            # all RPC payloads are End-to-End Encrypted with X25519 + ChaCha20-Poly1305 + Ed25519)
+            if path_l in ("/api/complete_pairing", "/api/rpc"):
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                if "application/json" not in ctype:
+                    self.send_response(415)
+                    self._send_sec_headers()
+                    self.end_headers()
+                    return
+                try:
+                    clen = min(262144, max(0, int(self.headers.get("Content-Length") or "0")))
+                    raw = self.rfile.read(clen) if clen > 0 else b"{}"
+                    body_json = json.loads(raw.decode("utf-8", errors="ignore"))
+                    if not isinstance(body_json, dict):
+                        body_json = {}
+                except Exception:
+                    body_json = {}
+
+                status_code = 200
+                try:
+                    from kiddogate import relay as kg_relay
+                    if path_l == "/api/complete_pairing":
+                        cfg = load_config() if _HOOKS.get("load_config") else {}
+                        relay_url = (cfg.get("general", {}).get("remote_relay_url") or kg_relay.DEFAULT_RELAY_URL).strip()
+                        out_obj = kg_relay.complete_pairing(
+                            pairing_nonce=str(body_json.get("pairing_nonce") or ""),
+                            phone_id=str(body_json.get("phone_id") or ""),
+                            label=str(body_json.get("label") or "Parent Phone"),
+                            phone_sign_pub=str(body_json.get("phone_sign_pub") or ""),
+                            phone_box_pub=str(body_json.get("phone_box_pub") or ""),
+                            platform=str(body_json.get("platform") or ""),
+                            push_token=str(body_json.get("push_token") or ""),
+                            relay_url=relay_url,
+                        )
+                    else:
+                        if not hasattr(start_block_portal_server, "_lan_dispatcher"):
+                            start_block_portal_server._lan_dispatcher = kg_relay.RelayDispatcher()
+                        resp_env = start_block_portal_server._lan_dispatcher.handle_rpc_envelope(body_json)
+                        if resp_env is None:
+                            status_code = 401
+                            out_obj = {"result": "unauthorized", "message": "Invalid or replayed E2EE envelope"}
+                        else:
+                            out_obj = resp_env
+                except Exception as exc:
+                    status_code = 400
+                    out_obj = {"result": "error", "message": str(exc)}
+
+                payload = json.dumps(out_obj).encode("utf-8")
+                self.send_response(status_code)
+                self._send_sec_headers()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            if path_l != "/request":
                 self.send_response(404)
                 self._send_sec_headers()
                 self.end_headers()

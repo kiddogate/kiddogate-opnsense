@@ -66,26 +66,26 @@ ALLOWED_REMOTE_ACTIONS = {
     "bootstrap_lite",
     "status",
     "pause",
-    "resume",
-    "pause_all",
-    "resume_all",
-    "bonus",
     "homework",
-    "dinner",
-    "approve_request",
-    "deny_request",
-    "save_profile",
-    "delete_profile",
+    "quota",
+    "resolve_request",
+    "save_profile_policy",
     "save_schedule",
     "delete_schedule",
     "assign_device",
-    "unassign_device",
+    "delete_device",
+    "toggle_device",
+    "relink_device",
+    "merge_device_mac",
     "trust_mac",
-    "untrust_mac",
-    "review_domain",
-    "set_quarantine",
-    "set_simple_mode",
-    "apply_preset",
+    "save_general",
+    "unlock_app",
+    "allow_domain",
+    "block_domain",
+    "discover_devices",
+    "clear_logs",
+    "update_asn",
+    "update_feeds",
     "register_push_token",
 }
 
@@ -289,9 +289,10 @@ def create_pairing_session(
 ) -> Dict[str, Any]:
     """Generate a single-use 90-second QR code payload for pairing a parent phone on LAN."""
     ident = load_or_create_identity(identity_path)
-    nonce = secrets.token_hex(32)
+    nonce = secrets.token_hex(16)
     now = int(time.time())
     expires_at = now + PAIRING_TTL_SEC
+    fp = hashlib.sha256(_b64d(ident["sign_pub_b64"])).hexdigest()[:16]
     session = {
         "pairing_nonce": nonce,
         "created_at": now,
@@ -307,6 +308,8 @@ def create_pairing_session(
         "pairing_nonce": nonce,
         "lan_url": lan_url,
         "relay_url": relay_url,
+        "fp": fp,
+        "short_uri": f"kiddogate://pair?u={lan_url}&n={nonce}&fp={fp}",
         "expires_at": expires_at,
     }
 
@@ -673,7 +676,7 @@ def execute_local_api_action(action: str, params: Dict[str, Any]) -> Dict[str, A
             input=payload,
             capture_output=True,
             text=True,
-            timeout=12,
+            timeout=30,
             env=env,
             check=False,
         )
