@@ -752,7 +752,7 @@
 </div>
 
 <div class="content-box" style="padding: 14px 15px; margin-bottom: 20px;">
-    <div class="clearfix" style="margin-bottom: 8px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+    <div style="margin-bottom: 8px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <strong style="font-size:14px;"><i class="fa fa-mobile fa-lg" style="color:#38bdf8;"></i> {{ lang._('Companion Mobile Apps') }}</strong>
             <span id="dash-companion-relay-badge" class="label label-default">Checking...</span>
