@@ -1108,6 +1108,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       { id: 'youtube', label: '▶️ YouTube' },
       { id: 'roblox', label: '🎮 Roblox' },
       { id: 'fortnite', label: '🎯 Fortnite' },
+      { id: 'rockstar', label: '🚗 GTA / Rockstar' },
       { id: 'minecraft', label: '⛏️ Minecraft' },
       { id: 'instagram', label: '📸 Instagram' },
       { id: 'snapchat', label: '👻 Snapchat' },

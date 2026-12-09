@@ -32,7 +32,7 @@ PRIVATE_RELAY_CIDRS: List[str] = [
 # Apps automatically blocked during Homework / Focus Mode (Social Media, Gaming, Video Streaming, Chat)
 HOMEWORK_MODE_SERVICES: List[str] = [
     "tiktok", "youtube", "instagram", "snapchat", "discord",
-    "roblox", "fortnite", "steam", "twitch", "netflix",
+    "roblox", "fortnite", "rockstar", "steam", "twitch", "netflix",
     "reddit", "facebook", "x"
 ]
 
@@ -147,6 +147,14 @@ BUILTIN_SERVICES: Dict[str, Dict[str, List[str]]] = {
         "domains": ["epicgames.com", "fortnite.com", "unrealengine.com", "ol.epicgames.com"],
         "ports": ["5795:5847"]
     },
+    "rockstar": {
+        "domains": [
+            "rockstargames.com", "rsg.sc", "ros.rockstargames.com",
+            "socialclub.rockstargames.com", "gamedownloads.rockstargames.com",
+            "take2games.com"
+        ],
+        "ports": ["6672"]
+    },
     "steam": {
         "domains": ["steampowered.com", "steamcommunity.com", "steamstatic.com", "steamcontent.com", "valve.software"],
         "ports": ["27015:27050"]
@@ -253,8 +261,8 @@ BUILTIN_CATEGORIES: Dict[str, List[str]] = {
         "threads.net", "bsky.app", "linkedin.com", "bereal.com", "vk.com"
     ],
     "gaming": [
-        "roblox.com", "epicgames.com", "fortnite.com", "steampowered.com",
-        "steamcommunity.com", "minecraft.net", "xbox.com", "XboxLive.com",
+        "roblox.com", "epicgames.com", "fortnite.com", "rockstargames.com", "rsg.sc",
+        "steampowered.com", "steamcommunity.com", "minecraft.net", "xbox.com", "XboxLive.com",
         "playstation.com", "playstation.net", "ea.com", "blizzard.com",
         "battle.net", "riotgames.com", "leagueoflegends.com", "valorant.com",
         "nintendo.com", "nintendo.net", "poki.com", "crazygames.com",
@@ -341,7 +349,7 @@ VPN_BLOCK_PORTS: List[str] = ["51820", "1194", "1701", "1723"]
 # Maps each Content Category to all Built-in App/Service signatures (domains + CIDRs + ports + ASNs)
 CATEGORY_TO_SERVICES: Dict[str, List[str]] = {
     "social": ["tiktok", "instagram", "snapchat", "facebook", "reddit", "x", "pinterest", "threads"],
-    "gaming": ["roblox", "fortnite", "steam", "minecraft", "playstation", "xbox", "nintendo"],
+    "gaming": ["roblox", "fortnite", "rockstar", "steam", "minecraft", "playstation", "xbox", "nintendo"],
     "streaming": ["youtube", "twitch", "netflix", "tiktok", "disneyplus", "primevideo", "hulu", "max"],
     "chat": ["discord", "snapchat", "facebook", "whatsapp", "telegram"],
     "ai": ["characterai", "chatgpt"],
