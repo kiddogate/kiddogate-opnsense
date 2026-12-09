@@ -5242,7 +5242,83 @@ def run_daemon(pidfile: str) -> None:
 
     # Start optional Zero-Knowledge E2EE Remote Access relay thread (OFF by default)
     try:
-        from kiddogate.relay import RelayClientThread
+        from kiddogate.relay import RelayClientThread, register_fast_bootstrap_hook
+
+        def _fast_bootstrap_lite():
+            cfg_f = load_config()
+            st_f = load_state()
+            ev_f = evaluate_profiles(cfg_f, st_f, elapsed_sec=0)
+            try:
+                unk_f = build_unknown_device_alerts(cfg_f, st_f)
+            except Exception:
+                unk_f = []
+            prof_cfg_list = []
+            prof_name_by_uid = {}
+            for p_uid, p_obj in cfg_f.get("profiles", {}).items():
+                prof_name_by_uid[p_uid] = p_obj.get("name", "")
+                prof_cfg_list.append({
+                    "uuid": p_uid,
+                    "enabled": p_obj.get("enabled", "1"),
+                    "name": p_obj.get("name", ""),
+                    "paused": p_obj.get("paused", "0"),
+                    "paused_until": p_obj.get("paused_until", ""),
+                    "homework_mode": p_obj.get("homework_mode", "0"),
+                    "homework_until": p_obj.get("homework_until", ""),
+                    "daily_quota_minutes": safe_int(p_obj.get("daily_quota_minutes", 0)),
+                    "weekend_quota_minutes": safe_int(p_obj.get("weekend_quota_minutes", 0)),
+                    "app_quotas": p_obj.get("app_quotas", ""),
+                    "safesearch": p_obj.get("safesearch", "1"),
+                    "block_private_relay": p_obj.get("block_private_relay", "1"),
+                    "blocked_categories": p_obj.get("blocked_categories", []),
+                    "blocked_services": p_obj.get("blocked_services", []),
+                    "custom_blocked_domains": p_obj.get("custom_blocked_domains", []),
+                    "custom_allowed_domains": p_obj.get("custom_allowed_domains", []),
+                })
+            dev_list = []
+            for d_uid, d_obj in cfg_f.get("devices", {}).items():
+                p_u = d_obj.get("profile", "")
+                dev_list.append({
+                    "uuid": d_uid,
+                    "enabled": d_obj.get("enabled", "1"),
+                    "name": d_obj.get("name", ""),
+                    "profile_uuid": p_u,
+                    "profile_name": prof_name_by_uid.get(p_u, "Unassigned"),
+                    "ip_address": d_obj.get("ip_address", ""),
+                    "mac_address": d_obj.get("mac_address", ""),
+                    "tracked_hostname": d_obj.get("tracked_hostname", ""),
+                })
+            sched_list = []
+            for s_uid, s_obj in cfg_f.get("schedules", {}).items():
+                p_u = s_obj.get("profile", "")
+                sched_list.append({
+                    "uuid": s_uid,
+                    "enabled": s_obj.get("enabled", "1"),
+                    "name": s_obj.get("name", ""),
+                    "profile_uuid": p_u,
+                    "profile_name": prof_name_by_uid.get(p_u, "Unassigned"),
+                    "mode": s_obj.get("mode", "block"),
+                    "days": s_obj.get("days", []),
+                    "start_time": s_obj.get("start_time", ""),
+                    "end_time": s_obj.get("end_time", ""),
+                })
+            return {
+                "result": "ok",
+                "platform": "opnsense",
+                "api_version": "3.3",
+                "live": {
+                    "status": "running" if cfg_f["general"].get("enabled") == "1" else "disabled",
+                    "profiles": list(ev_f.values()),
+                    "unknown_devices": unk_f,
+                    "access_requests": get_pending_access_requests(),
+                },
+                "profiles_config": prof_cfg_list,
+                "devices": dev_list,
+                "schedules": sched_list,
+                "general": cfg_f.get("general", {}),
+                "activity": None,
+            }
+
+        register_fast_bootstrap_hook(_fast_bootstrap_lite)
 
         def _get_relay_cfg():
             c = load_config()

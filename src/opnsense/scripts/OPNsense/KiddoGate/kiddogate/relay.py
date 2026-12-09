@@ -580,6 +580,15 @@ class SimpleWebSocketClient:
 # E2EE RPC Dispatcher & Persistent Relay Worker
 # ---------------------------------------------------------------------------
 
+_FAST_BOOTSTRAP_HOOK = None
+
+
+def register_fast_bootstrap_hook(fn) -> None:
+    """Register an in-memory bootstrap_lite provider from kiddogated.py (~15ms, zero PHP spawn)."""
+    global _FAST_BOOTSTRAP_HOOK
+    _FAST_BOOTSTRAP_HOOK = fn
+
+
 class RelayDispatcher:
     """Verifies, decrypts, executes allowlisted KiddoGate actions, and re-encrypts responses."""
 
@@ -648,6 +657,12 @@ class RelayDispatcher:
                 target_phone_id=phone_id,
                 sync_wait=True,
             )
+        elif action == "bootstrap_lite" and _FAST_BOOTSTRAP_HOOK is not None:
+            try:
+                resp_payload = _FAST_BOOTSTRAP_HOOK()
+            except Exception as exc:
+                _log(f"Fast bootstrap_lite fallback to PHP: {exc}")
+                resp_payload = self.action_executor(action, params)
         else:
             resp_payload = self.action_executor(action, params)
 
