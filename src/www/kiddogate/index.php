@@ -34,12 +34,12 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
   <title>KiddoGate</title>
   <style>
     :root {
-      --bg: #f4f6fb;
-      --surface: #ffffff;
-      --surface-alt: #f1f5f9;
-      --border: #e2e8f0;
+      --bg: #dfe6ef;
+      --surface: #edf2f7;
+      --surface-alt: #e2e8f0;
+      --border: #cbd5e1;
       --text: #0f172a;
-      --muted: #64748b;
+      --muted: #475569;
       --brand: #0d9488;
       --brand-soft: rgba(13, 148, 136, 0.12);
       --accent: #0284c7;
@@ -1155,7 +1155,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       localStorage.setItem('pc_theme', t);
       document.documentElement.setAttribute('data-theme', t);
       document.getElementById('btn-theme-toggle').textContent = t === 'dark' ? '☀️' : '🌙';
-      document.getElementById('meta-theme-color').setAttribute('content', t === 'dark' ? '#0b1120' : '#f4f6fb');
+      document.getElementById('meta-theme-color').setAttribute('content', t === 'dark' ? '#0b1120' : '#dfe6ef');
     }
     function toggleTheme() {
       applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
