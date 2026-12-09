@@ -2488,7 +2488,7 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                     state,
                     "Quarantine",
                     "New / Rotated Device Detected" if q_prof_uid == "__alert_only__" else "New / Rotated Device Quarantined",
-                    f"{d_host} ({a_ip}, MAC {a_mac}) � {mode_desc}. Approve or assign in Devices.",
+                    f"{d_host} ({a_ip}, MAC {a_mac}) - {mode_desc}. Approve or assign in Devices.",
                     log_enabled
                 )
                 if (cfg["general"].get("webhook_url") or "").strip() or cfg["general"].get("remote_relay_enabled") == "1":
@@ -3005,9 +3005,6 @@ def sync_unbound_dns(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
         server_lines.append(f'local-data: "kiddogate.lan. IN A {primary_lan_ip}"')
         server_lines.append(f'local-data: "ask.kiddogate.lan. IN A {primary_lan_ip}"')
         server_lines.append(f'local-data: "blocked.kiddogate.lan. IN A {primary_lan_ip}"')
-        server_lines.append('local-zone: "familyshield.lan." static')
-        server_lines.append(f'local-data: "familyshield.lan. IN A {primary_lan_ip}"')
-        server_lines.append(f'local-data: "blocked.familyshield.lan. IN A {primary_lan_ip}"')
     view_blocks: List[str] = []
     all_flushed_domains: Set[str] = set()
 
@@ -4431,7 +4428,7 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                                     )
                                     _maybe_push_suricata_alert(
                                         pol["profile_name"],
-                                        f"Activity: {pol['profile_name']} � {app_lbl}",
+                                        f"Activity: {pol['profile_name']} - {app_lbl}",
                                         f"{dev_lbl} started an active {app_lbl} session ({mb_val} MB).",
                                         act_key,
                                         cooldown=7200,

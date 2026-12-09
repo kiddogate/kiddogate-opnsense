@@ -376,7 +376,7 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
         quota_txt = f"{used_m}m / {lim_m}m" if lim_m > 0 else f"{used_m}m (Unlimited)"
         stats_html += f'<div class="stat-row"><span>Device</span><strong>{dev_name}</strong></div>'
         stats_html += f'<div class="stat-row"><span>Screen Time Today</span><strong>{html.escape(quota_txt)}</strong></div>'
-        if clean_host and clean_host not in ("kiddogate.lan", "ask.kiddogate.lan", "blocked.kiddogate.lan", "familyshield.lan", "blocked.familyshield.lan"):
+        if clean_host and clean_host not in ("kiddogate.lan", "ask.kiddogate.lan", "blocked.kiddogate.lan"):
             stats_html += f'<div class="stat-row"><span>Requested Site</span><strong>{clean_host}</strong></div>'
 
         exceeded_apps = [aq for aq in (ctx.get("app_quotas_status") or []) if aq.get("exceeded")]
@@ -547,7 +547,7 @@ if (WAS_BLOCKED) {{
 </html>"""
 
 
-class _FamilyShieldHTTPServer(ThreadingHTTPServer):
+class _KiddoGateHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
@@ -1043,7 +1043,7 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
 
     def _serve_loop():
         try:
-            srv = _FamilyShieldHTTPServer(("0.0.0.0", BLOCK_PORTAL_PORT), PortalHandler)
+            srv = _KiddoGateHTTPServer(("0.0.0.0", BLOCK_PORTAL_PORT), PortalHandler)
             srv.timeout = 1.0
             log_info(f"KiddoGate Block Page & Captive-Portal HTTP server listening on LAN port {BLOCK_PORTAL_PORT}.")
             while not stop_event.is_set():
@@ -1071,7 +1071,7 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
                     c_path, k_path = _resolve_portal_tls_cert(mode, certref)
                     if c_path and k_path:
                         try:
-                            s = _FamilyShieldHTTPServer(("0.0.0.0", BLOCK_PORTAL_HTTPS_PORT), PortalHandler)
+                            s = _KiddoGateHTTPServer(("0.0.0.0", BLOCK_PORTAL_HTTPS_PORT), PortalHandler)
                             s.timeout = 1.0
                             ctx_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                             ctx_tls.minimum_version = ssl.TLSVersion.TLSv1_2
