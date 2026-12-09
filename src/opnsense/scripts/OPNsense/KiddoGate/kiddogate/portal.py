@@ -8,15 +8,23 @@ import ipaddress
 import json
 import os
 import re
+import ssl
 import tempfile
 import threading
 import time
 import urllib.parse
 import uuid as uuid_lib
-from typing import Any, Callable, Dict, List
+import xml.etree.ElementTree as ET
+from typing import Any, Callable, Dict, List, Tuple
 
 REQUESTS_FILE_PATH = "/var/db/kiddogate_requests.json"
 BLOCK_PORTAL_PORT = 8088
+BLOCK_PORTAL_HTTPS_PORT = 8448
+CONFIG_XML_PATH = "/conf/config.xml"
+PORTAL_CERT_PATH = "/var/db/kiddogate_portal_cert.pem"
+PORTAL_KEY_PATH = "/var/db/kiddogate_portal_key.pem"
+PORTAL_SS_CERT_PATH = "/var/db/kiddogate_portal_selfsigned.pem"
+PORTAL_SS_KEY_PATH = "/var/db/kiddogate_portal_selfsigned.key"
 
 # Injected runtime hooks from kiddogated.py (avoids circular imports and allows OPNsense/pfSense reuse)
 _HOOKS: Dict[str, Any] = {}
@@ -544,6 +552,136 @@ class _FamilyShieldHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def _is_kids_portal_enabled() -> bool:
+    try:
+        cfg = load_config() if _HOOKS.get("load_config") else {}
+        return str((cfg.get("general") or {}).get("kids_portal_enabled", "1")) != "0"
+    except Exception:
+        return True
+
+
+def _get_portal_tls_settings() -> Tuple[bool, str, str]:
+    try:
+        cfg = load_config() if _HOOKS.get("load_config") else {}
+        g = cfg.get("general") or {}
+        en = str(g.get("kids_portal_enabled", "1")) != "0"
+        mode = str(g.get("kids_portal_tls_mode", "http") or "http").strip().lower()
+        certref = str(g.get("kids_portal_certref", "") or "").strip()
+        return en, mode, certref
+    except Exception:
+        return True, "http", ""
+
+
+def _write_pem_0600(path: str, data: bytes) -> None:
+    tmp = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def _export_opnsense_cert(certref: str) -> Tuple[str, str]:
+    """Export a certificate + optional CA chain + private key from OPNsense /conf/config.xml."""
+    if not os.path.exists(CONFIG_XML_PATH):
+        return "", ""
+    try:
+        root = ET.parse(CONFIG_XML_PATH).getroot()
+        target_ref = certref
+        if not target_ref:
+            target_ref = (root.findtext("./system/webgui/ssl-certref") or "").strip()
+        if not target_ref:
+            return "", ""
+        cert_el = None
+        for c in root.findall("./cert"):
+            if (c.findtext("refid") or "").strip() == target_ref:
+                cert_el = c
+                break
+        if cert_el is None:
+            return "", ""
+        crt_b64 = (cert_el.findtext("crt") or "").strip()
+        prv_b64 = (cert_el.findtext("prv") or "").strip()
+        if not crt_b64 or not prv_b64:
+            return "", ""
+        crt_pem = base64.b64decode(crt_b64)
+        prv_pem = base64.b64decode(prv_b64)
+        caref = (cert_el.findtext("caref") or "").strip()
+        if caref:
+            for ca in root.findall("./ca"):
+                if (ca.findtext("refid") or "").strip() == caref:
+                    ca_b64 = (ca.findtext("crt") or "").strip()
+                    if ca_b64:
+                        crt_pem = crt_pem.rstrip() + b"\n" + base64.b64decode(ca_b64).strip() + b"\n"
+                    break
+        _write_pem_0600(PORTAL_CERT_PATH, crt_pem)
+        _write_pem_0600(PORTAL_KEY_PATH, prv_pem)
+        return PORTAL_CERT_PATH, PORTAL_KEY_PATH
+    except Exception as exc:
+        log_info(f"Could not export OPNsense certificate {certref}: {exc}")
+        return "", ""
+
+
+def _ensure_self_signed_cert() -> Tuple[str, str]:
+    """Generate a local self-signed ECDSA P-256 certificate for LAN HTTPS Kids Portal if needed."""
+    if os.path.exists(PORTAL_SS_CERT_PATH) and os.path.exists(PORTAL_SS_KEY_PATH):
+        return PORTAL_SS_CERT_PATH, PORTAL_SS_KEY_PATH
+    try:
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        lan_ip = get_primary_lan_ipv4() if _HOOKS.get("get_primary_lan_ipv4") else "192.168.1.1"
+        subject = issuer = x509.Name([
+            x509.NameAttribute(NameOID.COMMON_NAME, f"KiddoGate Portal ({lan_ip})"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "KiddoGate"),
+        ])
+        now_u = datetime.datetime.now(datetime.timezone.utc)
+        san_list: List[Any] = [x509.DNSName("kiddogate.lan"), x509.DNSName("localhost")]
+        try:
+            san_list.append(x509.IPAddress(ipaddress.ip_address(lan_ip)))
+        except Exception:
+            pass
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now_u - datetime.timedelta(days=1))
+            .not_valid_after(now_u + datetime.timedelta(days=3650))
+            .add_extension(x509.SubjectAlternativeName(san_list), critical=False)
+            .sign(key, hashes.SHA256())
+        )
+        crt_pem = cert.public_bytes(serialization.Encoding.PEM)
+        prv_pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        _write_pem_0600(PORTAL_SS_CERT_PATH, crt_pem)
+        _write_pem_0600(PORTAL_SS_KEY_PATH, prv_pem)
+        return PORTAL_SS_CERT_PATH, PORTAL_SS_KEY_PATH
+    except Exception as exc:
+        log_info(f"Could not generate self-signed Kids Portal cert: {exc}")
+        return "", ""
+
+
+def _resolve_portal_tls_cert(tls_mode: str, certref: str) -> Tuple[str, str]:
+    if tls_mode == "custom_cert" and certref:
+        c, k = _export_opnsense_cert(certref)
+        if c and k:
+            return c, k
+    if tls_mode in ("self_signed", "custom_cert"):
+        c, k = _export_opnsense_cert(certref if tls_mode == "custom_cert" else "")
+        if c and k:
+            return c, k
+        return _ensure_self_signed_cert()
+    return "", ""
+
+
 def start_block_portal_server(stop_event: threading.Event) -> None:
     """
     Start lightweight LAN-only HTTP server on port 8088 for KiddoGate Block Page,
@@ -599,6 +737,12 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
             qs = urllib.parse.parse_qs(parsed.query or "")
             host_hdr = (self.headers.get("Host") or "").split(":")[0].strip().lower()
             orig_host = (qs.get("from", [""])[0] or host_hdr).strip()
+
+            if path_l != "/kiddogate.mobileconfig" and not _is_kids_portal_enabled():
+                self.send_response(404)
+                self._send_sec_headers()
+                self.end_headers()
+                return
 
             if path_l == "/manifest.json":
                 man = json.dumps({
@@ -824,7 +968,7 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
                 self.wfile.write(payload)
                 return
 
-            if path_l != "/request":
+            if path_l != "/request" or not _is_kids_portal_enabled():
                 self.send_response(404)
                 self._send_sec_headers()
                 self.end_headers()
@@ -880,6 +1024,57 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
         except Exception as exc:
             log_info(f"Block portal server error: {exc}")
 
+    def _https_serve_loop():
+        srv = None
+        active_sig = None
+        while not stop_event.is_set():
+            en, mode, certref = _get_portal_tls_settings()
+            want_https = en and mode in ("self_signed", "custom_cert")
+            sig = (mode, certref) if want_https else None
+            if sig != active_sig:
+                if srv is not None:
+                    try:
+                        srv.server_close()
+                    except Exception:
+                        pass
+                    srv = None
+                active_sig = sig
+                if want_https:
+                    c_path, k_path = _resolve_portal_tls_cert(mode, certref)
+                    if c_path and k_path:
+                        try:
+                            s = _FamilyShieldHTTPServer(("0.0.0.0", BLOCK_PORTAL_HTTPS_PORT), PortalHandler)
+                            s.timeout = 1.0
+                            ctx_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                            ctx_tls.minimum_version = ssl.TLSVersion.TLSv1_2
+                            ctx_tls.load_cert_chain(certfile=c_path, keyfile=k_path)
+                            s.socket = ctx_tls.wrap_socket(s.socket, server_side=True)
+                            srv = s
+                            log_info(f"KiddoGate HTTPS Kids Portal listening on LAN port {BLOCK_PORTAL_HTTPS_PORT} (mode={mode}).")
+                        except Exception as exc:
+                            log_info(f"HTTPS Kids Portal startup error: {exc}")
+                            active_sig = None
+                            time.sleep(5.0)
+                            continue
+                    else:
+                        active_sig = None
+                        time.sleep(5.0)
+                        continue
+            if srv is not None:
+                try:
+                    srv.handle_request()
+                except Exception:
+                    pass
+            else:
+                stop_event.wait(3.0)
+        if srv is not None:
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+
     t = threading.Thread(target=_serve_loop, name="pc-block-portal", daemon=True)
     t.start()
+    t_https = threading.Thread(target=_https_serve_loop, name="pc-block-portal-https", daemon=True)
+    t_https.start()
 

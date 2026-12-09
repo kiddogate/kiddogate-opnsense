@@ -166,7 +166,10 @@ def load_config(xml_path: str = CONFIG_XML_PATH) -> Dict:
             "quarantine_default_profile": "",
             "log_blocks": "1",
             "remote_relay_enabled": "0",
-            "remote_relay_url": "wss://relay.kiddogate.com/v1/router/ws"
+            "remote_relay_url": "wss://relay.kiddogate.com/v1/router/ws",
+            "kids_portal_enabled": "1",
+            "kids_portal_tls_mode": "http",
+            "kids_portal_certref": ""
         },
         "profiles": {},
         "devices": {},

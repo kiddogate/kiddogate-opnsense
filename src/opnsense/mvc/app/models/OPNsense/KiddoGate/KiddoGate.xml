@@ -100,6 +100,22 @@
                 <default>wss://relay.kiddogate.com/v1/router/ws</default>
                 <Required>N</Required>
             </remote_relay_url>
+            <kids_portal_enabled type="BooleanField">
+                <default>1</default>
+                <Required>Y</Required>
+            </kids_portal_enabled>
+            <kids_portal_tls_mode type="OptionField">
+                <default>http</default>
+                <Required>Y</Required>
+                <OptionValues>
+                    <http>HTTP Only (Port 8088 — Zero Cert Warnings)</http>
+                    <self_signed>HTTPS Self-Signed (Port 8448 — Auto / WebGUI Cert)</self_signed>
+                    <custom_cert>HTTPS Custom / Let's Encrypt Certificate (Port 8448)</custom_cert>
+                </OptionValues>
+            </kids_portal_tls_mode>
+            <kids_portal_certref type="TextField">
+                <Required>N</Required>
+            </kids_portal_certref>
             <mobile_pin type="TextField">
                 <Required>N</Required>
             </mobile_pin>

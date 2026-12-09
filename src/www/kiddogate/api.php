@@ -528,7 +528,10 @@ switch ($action) {
             'quarantine_randomized_macs' => (string)$mdl->general->quarantine_randomized_macs,
             'quarantine_default_profile' => (string)$mdl->general->quarantine_default_profile,
             'kill_states_on_block' => (string)$mdl->general->kill_states_on_block,
-            'log_blocks' => (string)$mdl->general->log_blocks
+            'log_blocks' => (string)$mdl->general->log_blocks,
+            'kids_portal_enabled' => (string)$mdl->general->kids_portal_enabled !== '' ? (string)$mdl->general->kids_portal_enabled : '1',
+            'kids_portal_tls_mode' => in_array((string)$mdl->general->kids_portal_tls_mode, ['http', 'self_signed', 'custom_cert'], true) ? (string)$mdl->general->kids_portal_tls_mode : 'http',
+            'kids_portal_certref' => (string)$mdl->general->kids_portal_certref
         ];
 
         echo json_encode([
@@ -879,10 +882,20 @@ switch ($action) {
 
     case 'save_general':
         $wasQuarantineOn = ((string)$mdl->general->quarantine_randomized_macs === '1');
-        foreach (['global_safesearch', 'block_doh', 'redirect_dns', 'block_private_relay', 'block_ipv6', 'suricata_l7_enabled', 'suricata_alert_webhook', 'behavioral_alerts', 'auto_asn_update', 'community_blocklists', 'quarantine_randomized_macs', 'kill_states_on_block'] as $boolKey) {
+        foreach (['global_safesearch', 'block_doh', 'redirect_dns', 'block_private_relay', 'block_ipv6', 'suricata_l7_enabled', 'suricata_alert_webhook', 'behavioral_alerts', 'auto_asn_update', 'community_blocklists', 'quarantine_randomized_macs', 'kill_states_on_block', 'kids_portal_enabled'] as $boolKey) {
             if (isset($jsonBody[$boolKey])) {
-                $mdl->general->$boolKey = $jsonBody[$boolKey] ? '1' : '0';
+                $v = $jsonBody[$boolKey];
+                $mdl->general->$boolKey = ($v === true || $v === 1 || $v === '1') ? '1' : '0';
             }
+        }
+        if (isset($jsonBody['kids_portal_tls_mode'])) {
+            $pm = strtolower(trim((string)$jsonBody['kids_portal_tls_mode']));
+            if (in_array($pm, ['http', 'self_signed', 'custom_cert'], true)) {
+                $mdl->general->kids_portal_tls_mode = $pm;
+            }
+        }
+        if (isset($jsonBody['kids_portal_certref'])) {
+            $mdl->general->kids_portal_certref = preg_replace('/[^a-zA-Z0-9._-]/', '', trim((string)$jsonBody['kids_portal_certref']));
         }
         if (isset($jsonBody['quarantine_default_profile'])) {
             $qProf = trim((string)$jsonBody['quarantine_default_profile']);

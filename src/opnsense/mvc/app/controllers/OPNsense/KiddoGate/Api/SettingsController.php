@@ -45,6 +45,29 @@ class SettingsController extends ApiMutableModelControllerBase
                 }
             }
             $result['kiddogate']['general']['quarantine_default_profile'] = $options;
+
+            // Populate Kids Portal Certificate dropdown from OPNsense System -> Trust -> Certificates (including Let's Encrypt / ACME)
+            $curCert = trim((string)($result['kiddogate']['general']['kids_portal_certref'] ?? ''));
+            $certOptions = [
+                '' => [
+                    'value' => 'Auto (WebGUI / Self-Signed Certificate)',
+                    'selected' => ($curCert === '') ? 1 : 0,
+                ],
+            ];
+            $cfgObj = Config::getInstance()->object();
+            if (isset($cfgObj->cert)) {
+                foreach ($cfgObj->cert as $cNode) {
+                    $ref = trim((string)($cNode->refid ?? ''));
+                    $descr = trim((string)($cNode->descr ?? ''));
+                    if ($ref !== '') {
+                        $certOptions[$ref] = [
+                            'value' => $descr !== '' ? $descr : $ref,
+                            'selected' => ($curCert === $ref) ? 1 : 0,
+                        ];
+                    }
+                }
+            }
+            $result['kiddogate']['general']['kids_portal_certref'] = $certOptions;
         }
         return $result;
     }

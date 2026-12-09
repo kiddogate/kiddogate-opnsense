@@ -61,23 +61,28 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
         ]
     );
 
+    $model = new \OPNsense\KiddoGate\KiddoGate();
+    $kidsPortalOn = (string)$model->general->kids_portal_enabled !== '0';
+
     // Redirect HTTP (TCP 80) from blocked/paused devices to the local KiddoGate Block Page (127.0.0.1:8088).
     // Also triggers native OS captive-portal popups (iOS/Android/Windows) on Pause/Bedtime/Quota Limit with zero CA certs.
-    $fw->registerForwardRule(
-        -200000,
-        [
-            'protocol' => 'tcp',
-            'from' => '<kiddogate_blocked>',
-            'to' => 'any',
-            'to_port' => '80',
-            'target' => '127.0.0.1',
-            'localport' => '8088',
-            'descr' => 'Parental Control: Redirect Blocked Device HTTP (Port 80) to KiddoGate Block Page',
-            '#ref' => 'ui/kiddogate/index'
-        ]
-    );
+    if ($kidsPortalOn) {
+        $fw->registerForwardRule(
+            -200000,
+            [
+                'protocol' => 'tcp',
+                'from' => '<kiddogate_blocked>',
+                'to' => 'any',
+                'to_port' => '80',
+                'target' => '127.0.0.1',
+                'localport' => '8088',
+                'descr' => 'Parental Control: Redirect Blocked Device HTTP (Port 80) to KiddoGate Block Page',
+                '#ref' => 'ui/kiddogate/index'
+            ]
+        );
+    }
 
-    // 0. Allow local DNS (port 53) and the local KiddoGate Block Page (port 8088) for blocked devices
+    // 0. Allow local DNS (port 53) and the local KiddoGate Block Page (port 8088 / HTTPS 8448) for blocked devices
     //    strictly above (-200005) the full internet block (-200000) so captive-portal popups & status pages load cleanly.
     $fw->registerFilterRule(
         -200005,
@@ -109,6 +114,23 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
             '#ref' => 'ui/kiddogate/index'
         ]
     );
+    if ($kidsPortalOn) {
+        $fw->registerFilterRule(
+            -200005,
+            [
+                'type' => 'pass',
+                'quick' => true,
+                'floating' => 'yes',
+                'direction' => 'in',
+                'protocol' => 'tcp',
+                'from' => '<kiddogate_blocked>',
+                'to' => '<kg_local_ips>',
+                'to_port' => '8448',
+                'descr' => 'Parental Control: Allow KiddoGate HTTPS Kids Portal (Port 8448) for Blocked Devices',
+                '#ref' => 'ui/kiddogate/index'
+            ]
+        );
+    }
     // Allow newly quarantined unknown devices (<kg_quarantine>) to reach OPNsense WebGUI & /kiddogate/ (HTTPS 443)
     // so a brand-new parent device can ALWAYS sign in with Parent PIN and trust itself without lockout.
     $fw->registerFilterRule(
