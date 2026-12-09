@@ -110,7 +110,8 @@ def get_pending_access_requests() -> List[Dict]:
 
 
 def create_access_request(client_ip: str, profile_uid: str, profile_name: str, device_name: str,
-                          reason_code: str, req_type: str, requested_host: str, note: str) -> Dict:
+                          reason_code: str, req_type: str, requested_host: str, note: str,
+                          requested_app: str = "") -> Dict:
     now_ts = time.time()
     reqs = load_access_requests()
     # Rate-limit: at most 1 pending request per 180 seconds per profile/IP so kids cannot spam
@@ -121,7 +122,10 @@ def create_access_request(client_ip: str, profile_uid: str, profile_name: str, d
                 wait_s = max(1, int(180 - age))
                 return {"result": "rate_limited", "message": f"You already sent a request. Please wait {wait_s}s before sending another."}
 
-    clean_req_type = req_type if req_type in ("extra_15", "extra_30", "unblock") else "extra_15"
+    clean_req_type = req_type if req_type in ("extra_15", "extra_30", "unblock", "unlock_app") else "extra_15"
+    clean_app = re.sub(r"[^a-z0-9_-]", "", str(requested_app or "").strip().lower())[:32]
+    if clean_req_type == "unlock_app" and not clean_app:
+        clean_req_type = "unblock"
     clean_host = re.sub(r"[^a-zA-Z0-9._:-]", "", str(requested_host or "").strip())[:120]
     clean_note = re.sub(r"[\r\n\t]+", " ", str(note or "").strip())[:120]
     req_id = uuid_lib.uuid4().hex[:12]
@@ -133,6 +137,7 @@ def create_access_request(client_ip: str, profile_uid: str, profile_name: str, d
         "client_ip": client_ip,
         "block_reason": reason_code,
         "request_type": clean_req_type,
+        "requested_app": clean_app,
         "requested_host": clean_host,
         "note": clean_note,
         "status": "pending",
@@ -141,14 +146,16 @@ def create_access_request(client_ip: str, profile_uid: str, profile_name: str, d
     }
     reqs.append(entry)
     save_access_requests(reqs)
+    app_disp = clean_app.capitalize() if clean_app else ""
     try:
         state = load_state()
+        act_lbl = f"unlock {app_disp}" if (clean_req_type == "unlock_app" and app_disp) else clean_req_type.replace("_", " ")
         append_activity_event(
             state,
             profile_name or device_name or client_ip,
             "Access Request Sent",
-            f"{device_name or client_ip} requested {clean_req_type.replace('_', ' ')}"
-            + (f" ({clean_host})" if clean_host else "")
+            f"{device_name or client_ip} requested {act_lbl}"
+            + (f" ({clean_host})" if clean_host and not app_disp else "")
             + (f": {clean_note}" if clean_note else ""),
             True
         )
@@ -158,8 +165,15 @@ def create_access_request(client_ip: str, profile_uid: str, profile_name: str, d
     try:
         wh_fn = _HOOKS.get("send_webhook")
         if wh_fn:
-            req_lbl = "+30 min" if clean_req_type == "extra_30" else ("Resume/Unblock" if clean_req_type == "unblock" else "+15 min")
-            wh_msg = f"{profile_name or 'Child'} ({device_name or client_ip}) requested {req_lbl}" + (f" for {clean_host}" if clean_host else "") + (f": \"{clean_note}\"" if clean_note else "")
+            if clean_req_type == "unlock_app" and app_disp:
+                req_lbl = f"Unlock {app_disp}"
+            elif clean_req_type == "extra_30":
+                req_lbl = "+30 min"
+            elif clean_req_type == "unblock":
+                req_lbl = "Resume/Unblock"
+            else:
+                req_lbl = "+15 min"
+            wh_msg = f"{profile_name or 'Child'} ({device_name or client_ip}) requested {req_lbl}" + (f" for {clean_host}" if clean_host and not app_disp else "") + (f": \"{clean_note}\"" if clean_note else "")
             try:
                 wh_fn("KiddoGate Access Request", wh_msg, False, "access_requests")
             except TypeError:
@@ -194,17 +208,28 @@ def resolve_access_request(req_id: str, action: str) -> Dict:
 
     mins = 15 if action == "approve_15" else (30 if action == "approve_30" else 60)
     state = load_state()
+    req_app = re.sub(r"[^a-z0-9_-]", "", str(target.get("requested_app") or "").strip().lower())
     if prof_uid:
-        state.setdefault("temp_bypass_until", {})[prof_uid] = time.time() + (mins * 60)
-        if action == "approve_resume":
-            clear_expired_pause_in_xml(prof_uid, "paused", "paused_until")
-        append_activity_event(
-            state,
-            prof_name,
-            "Access Request Approved",
-            f"Parent granted +{mins}m temporary access to {target.get('device_name', prof_name)}.",
-            True
-        )
+        if target.get("request_type") == "unlock_app" and req_app:
+            state.setdefault("temp_app_unlocks", {}).setdefault(prof_uid, {})[req_app] = time.time() + (mins * 60)
+            append_activity_event(
+                state,
+                prof_name,
+                "App Unlock Approved",
+                f"Parent unlocked {req_app.capitalize()} for +{mins}m for {target.get('device_name', prof_name)}.",
+                True
+            )
+        else:
+            state.setdefault("temp_bypass_until", {})[prof_uid] = time.time() + (mins * 60)
+            if action == "approve_resume":
+                clear_expired_pause_in_xml(prof_uid, "paused", "paused_until")
+            append_activity_event(
+                state,
+                prof_name,
+                "Access Request Approved",
+                f"Parent granted +{mins}m temporary access to {target.get('device_name', prof_name)}.",
+                True
+            )
         save_state(state)
         run_sync_cycle(elapsed_sec=0)
 
@@ -349,15 +374,18 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
         exceeded_apps = [aq for aq in (ctx.get("app_quotas_status") or []) if aq.get("exceeded")]
         if exceeded_apps:
             pills = "".join(
-                f'<span class="pill pill-red">{html.escape(str(a["app"]).capitalize())}: {a["used_minutes"]}m / {a["limit_minutes"]}m</span>'
+                f'<button type="button" class="pill pill-red pill-btn" onclick="sendReq(\'unlock_app\', \'{html.escape(str(a["app"]).lower())}\')">🔓 {html.escape(str(a["app"]).capitalize())}: {a["used_minutes"]}m / {a["limit_minutes"]}m</button>'
                 for a in exceeded_apps
             )
-            stats_html += f'<div class="section-lbl">App Limits Reached Today</div><div class="pills">{pills}</div>'
+            stats_html += f'<div class="section-lbl">App Limits Reached (Tap to Request Unlock)</div><div class="pills">{pills}</div>'
 
         blk_svcs = ctx.get("blocked_services") or []
         if blk_svcs:
-            pills = "".join(f'<span class="pill">{html.escape(str(s).capitalize())}</span>' for s in blk_svcs[:12])
-            stats_html += f'<div class="section-lbl">Currently Restricted Apps</div><div class="pills">{pills}</div>'
+            pills = "".join(
+                f'<button type="button" class="pill pill-btn" onclick="sendReq(\'unlock_app\', \'{html.escape(str(s).lower())}\')">🔓 {html.escape(str(s).capitalize())}</button>'
+                for s in blk_svcs[:12]
+            )
+            stats_html += f'<div class="section-lbl">Restricted Apps (Tap to Ask Parent)</div><div class="pills">{pills}</div>'
 
     req_form_html = ""
     if ctx.get("matched"):
@@ -387,7 +415,13 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
-<title>KiddoGate — Blocked by Policy</title>
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="KiddoGate" />
+<meta name="theme-color" content="#0b1120" />
+<link rel="manifest" href="/manifest.json" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<title>KiddoGate — Ask Parent</title>
 <style>
   :root {{ --bg:#0b1120; --card:#111827; --border:#1f2937; --text:#f3f4f6; --muted:#9ca3af; --accent:#38bdf8; }}
   * {{ box-sizing:border-box; }}
@@ -426,6 +460,9 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
   input[type=text] {{ width:100%; padding:10px 12px; border-radius:10px; border:1px solid #334155; background:#111827; color:#f3f4f6; font-size:13px; outline:none; }}
   .req-msg {{ margin-top:8px; font-size:12px; font-weight:600; min-height:16px; color:#38bdf8; }}
   .foot {{ margin-top:16px; font-size:11px; color:#64748b; display:flex; justify-content:space-between; }}
+  .pill-btn {{ cursor:pointer; font-family:inherit; transition:transform .12s,border-color .12s; }}
+  .pill-btn:hover,.pill-btn:active {{ border-color:#38bdf8; color:#f8fafc; transform:scale(0.97); }}
+  .hs-tip {{ margin-top:14px; padding:10px 12px; border-radius:12px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.22); font-size:12px; color:#94a3b8; line-height:1.45; }}
 </style>
 </head>
 <body>
@@ -456,19 +493,23 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
     <p class="desc">{desc}</p>
     {f'<div class="stats">{stats_html}</div>' if stats_html else ''}
     {req_form_html}
+    <div id="hsTip" class="hs-tip">📲 <strong>Tip:</strong> Tap <strong>Share → Add to Home Screen</strong> to keep a 1-tap <strong>KiddoGate</strong> icon on this device.</div>
     <div class="foot"><span>Profile: {prof_name}</span><span>🕒 {clock_str}</span></div>
   </div>
 <script>
+if (window.navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)) {{
+  const t = document.getElementById('hsTip'); if (t) t.style.display = 'none';
+}}
 const REQ_HOST = {req_host_js};
-async function sendReq(reqType) {{
+async function sendReq(reqType, appId) {{
   const msgEl = document.getElementById('reqMsg');
   const noteEl = document.getElementById('reqNote');
-  if (msgEl) {{ msgEl.style.color = '#38bdf8'; msgEl.textContent = 'Sending request to parent...'; }}
+  if (msgEl) {{ msgEl.style.color = '#38bdf8'; msgEl.textContent = appId ? ('Requesting unlock for ' + appId + '...') : 'Sending request to parent...'; }}
   try {{
     const r = await fetch('/request', {{
       method: 'POST',
       headers: {{ 'Content-Type': 'application/json' }},
-      body: JSON.stringify({{ request_type: reqType, host: REQ_HOST, note: noteEl ? noteEl.value : '' }})
+      body: JSON.stringify({{ request_type: reqType, requested_app: appId || '', host: REQ_HOST, note: noteEl ? noteEl.value : '' }})
     }});
     const d = await r.json();
     if (d.result === 'ok') {{
@@ -529,7 +570,7 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 
         def _client_ip(self) -> str:
             return str(self.client_address[0] or "").strip()
@@ -558,6 +599,46 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
             qs = urllib.parse.parse_qs(parsed.query or "")
             host_hdr = (self.headers.get("Host") or "").split(":")[0].strip().lower()
             orig_host = (qs.get("from", [""])[0] or host_hdr).strip()
+
+            if path_l == "/manifest.json":
+                man = json.dumps({
+                    "name": "KiddoGate — Ask Parent",
+                    "short_name": "KiddoGate",
+                    "start_url": "/",
+                    "display": "standalone",
+                    "background_color": "#0b1120",
+                    "theme_color": "#0b1120",
+                    "icons": [{"src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png"}],
+                }).encode("utf-8")
+                self.send_response(200)
+                self._send_sec_headers()
+                self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+                self.send_header("Content-Length", str(len(man)))
+                self.end_headers()
+                self.wfile.write(man)
+                return
+
+            if path_l == "/apple-touch-icon.png":
+                icon_bytes = b""
+                for ic_path in ("/usr/local/www/kiddogate/apple-touch-icon.png", "/usr/local/opnsense/www/kiddogate/apple-touch-icon.png"):
+                    if os.path.exists(ic_path):
+                        try:
+                            with open(ic_path, "rb") as icf:
+                                icon_bytes = icf.read()
+                            break
+                        except Exception:
+                            pass
+                if icon_bytes:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.send_header("Content-Length", str(len(icon_bytes)))
+                    self.end_headers()
+                    self.wfile.write(icon_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                return
 
             if path_l == "/kiddogate.mobileconfig":
                 # Pin target URL strictly to the router's primary LAN IP (prevents Host header spoofing)
@@ -777,7 +858,8 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
                     ctx.get("reason_code", "blocked"),
                     str(data.get("request_type", "extra_15")),
                     str(data.get("host", "")),
-                    str(data.get("note", ""))
+                    str(data.get("note", "")),
+                    str(data.get("requested_app", "")),
                 )
             payload = json.dumps(res).encode("utf-8")
             self.send_response(200)
