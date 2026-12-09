@@ -788,7 +788,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
 
       <div class="card">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
-          <h4 style="margin:0; color:var(--brand); font-weight:800;">📱 Native App &amp; Remote Access (E2EE)</h4>
+          <h4 style="margin:0; color:var(--brand); font-weight:800;">📱 Mobile App &amp; Remote Access</h4>
           <span id="relay-conn-badge" style="font-size:0.7rem; font-weight:700; padding:3px 8px; border-radius:999px; background:var(--surface-alt); color:var(--muted);">Off</span>
         </div>
         <div style="font-size:0.75rem; color:var(--muted); margin-bottom:10px;">
@@ -3146,7 +3146,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         }
         if (detail) {
           detail.textContent = res.enabled
-            ? (res.connected ? ('E2EE tunnel active • Router ' + String(res.router_id || '').slice(0, 8)) : (res.last_error || 'Connecting to relay…'))
+            ? (res.connected ? ('Encrypted relay active • Router ' + String(res.router_id || '').slice(0, 8)) : (res.last_error || 'Connecting to relay…'))
             : 'Local LAN only';
         }
         if (listEl) {
@@ -3173,7 +3173,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       const en = cb ? !!cb.checked : false;
       const res = await apiCall('relay_toggle', { enabled: en });
       if (res && res.result === 'ok') {
-        showToast(en ? 'Remote Access E2EE relay enabled' : 'Remote Access relay disabled');
+        showToast(en ? 'Remote Access enabled' : 'Remote Access disabled');
         setTimeout(loadRelayStatus, 1200);
       } else {
         showToast('Could not update Remote Access setting');

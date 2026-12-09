@@ -689,7 +689,7 @@
         </h3>
         <div class="pull-right">
             <button id="btn-open-native-pair-modal" type="button" class="btn btn-success btn-sm" style="margin-right: 6px;">
-                <i class="fa fa-qrcode"></i> {{ lang._('Pair Native App (E2EE)') }}
+                <i class="fa fa-qrcode"></i> {{ lang._('Pair Mobile App') }}
             </button>
             <button id="btn-open-mobile-modal" type="button" class="btn btn-info btn-sm" style="margin-right: 6px;">
                 <i class="fa fa-mobile fa-lg"></i> {{ lang._('Web App (QR / Link)') }}
@@ -728,7 +728,7 @@
                     <span id="native-relay-badge" class="label label-default">Checking relay status...</span>
                 </div>
                 <p class="text-muted">
-                    {{ lang._('Open the KiddoGate Native App on your iPhone or Android while on Home Wi-Fi and scan this 90-second single-use E2EE pairing QR code:') }}
+                    {{ lang._('Open the KiddoGate Mobile App on your iPhone or Android while on Home Wi-Fi and scan this 90-second single-use pairing QR code:') }}
                 </p>
                 <div id="native-qr-container" style="margin: 12px auto; background: #fff; padding: 14px; display: inline-block; border-radius: 12px; min-width: 228px; min-height: 228px;"></div>
                 <div class="form-group" style="margin-top: 10px; text-align: left;">

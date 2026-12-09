@@ -115,13 +115,13 @@
     </field>
     <field>
         <id>kiddogate.general.remote_relay_enabled</id>
-        <label>Enable Native App Remote Access (Zero-Knowledge E2EE Relay)</label>
+        <label>Enable Native App Remote Access (Encrypted Relay)</label>
         <type>checkbox</type>
         <help>Maintains one outbound TLS 1.3 WebSocket to relay.kiddogate.com with zero open WAN ports so paired iOS/Android parent apps can manage KiddoGate over 5G/LTE and receive encrypted push alerts. Off by default.</help>
     </field>
     <field>
         <id>kiddogate.general.remote_relay_url</id>
-        <label>Remote Access E2EE Relay URL</label>
+        <label>Remote Access Relay URL</label>
         <type>text</type>
         <help>Default: wss://relay.kiddogate.com/v1/router/ws</help>
     </field>
