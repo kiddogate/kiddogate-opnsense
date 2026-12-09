@@ -408,6 +408,7 @@ def list_paired_phones(phones_path: str = PAIRED_PHONES_PATH) -> list:
                     "platform": p.get("platform", ""),
                     "paired_at": p.get("paired_at", 0),
                     "last_seen": p.get("last_seen", 0),
+                    "has_push": bool(str(p.get("push_token") or "").strip()),
                 }
             )
     out.sort(key=lambda x: x.get("paired_at", 0), reverse=True)

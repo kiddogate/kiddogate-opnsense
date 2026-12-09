@@ -541,6 +541,7 @@
                 ajaxCall("/api/kiddogate/service/reconfigure", {}, function(data, status) {
                     updateServiceControlUI('kiddogate');
                     refreshLiveDashboard();
+                    refreshCompanionStatus();
                     $("#saveAct_progress").removeClass("fa fa-spinner fa-pulse");
                 });
             });
@@ -614,34 +615,69 @@
             });
         });
 
-        function loadNativeRelayModal(generateQr) {
-            ajaxGet('/api/kiddogate/service/relayStatus', {}, function(st) {
-                var badge = $('#native-relay-badge');
-                if (!st || !st.enabled) {
-                    badge.text('Relay Off (LAN Only)').attr('class', 'label label-default');
-                } else if (st.connected) {
-                    badge.text('Connected to relay.kiddogate.com').attr('class', 'label label-success');
-                } else {
-                    badge.text('Connecting... ' + (st.last_error || '')).attr('class', 'label label-warning');
-                }
-                var listEl = $('#native-paired-phones-list');
-                var phones = (st && Array.isArray(st.paired_phones)) ? st.paired_phones : [];
-                if (!phones.length) {
-                    listEl.html('<div class="text-muted" style="font-size:12px;">No native phones paired yet.</div>');
-                } else {
-                    var html = '';
-                    phones.forEach(function(p) {
-                        var safeLbl = $('<div>').text(p.label || 'Parent Phone').html();
-                        var safePlat = $('<div>').text(p.platform || 'mobile').html();
-                        var safeId = $('<div>').text(p.phone_id || '').html();
-                        html += '<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-top:1px solid rgba(128,128,128,0.2);">' +
-                                '<div style="text-align:left;"><strong>' + safeLbl + '</strong> <span class="text-muted" style="font-size:11px;">(' + safePlat + ' &middot; ' + safeId.slice(0, 8) + ')</span></div>' +
-                                '<button type="button" class="btn btn-xs btn-danger btn-revoke-native-phone" data-pid="' + safeId + '">Revoke</button>' +
-                                '</div>';
-                    });
-                    listEl.html(html);
-                }
+        function fmtRelTime(ts) {
+            if (!ts || ts <= 0) return 'Never';
+            var diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(ts));
+            if (diff < 60) return 'Just now';
+            if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+            if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+            return Math.floor(diff / 86400) + 'd ago';
+        }
+
+        function renderPairedPhonesHtml(phones, compact) {
+            if (!phones.length) {
+                return '<div class="text-muted" style="font-size:12px;">No companion mobile apps paired yet. Click <strong>Pair Mobile App</strong> to connect an iPhone or Android device.</div>';
+            }
+            var html = '';
+            phones.forEach(function(p) {
+                var safeLbl = $('<div>').text(p.label || 'Parent Phone').html();
+                var platRaw = String(p.platform || '').toLowerCase();
+                var safePlat = $('<div>').text(p.platform || 'mobile').html();
+                var safeId = $('<div>').text(p.phone_id || '').html();
+                var iconCls = platRaw === 'ios' ? 'fa-apple' : (platRaw === 'android' ? 'fa-android' : 'fa-mobile');
+                var pushBadge = p.has_push
+                    ? '<span class="label label-success" style="font-size:10px; margin-left:6px;"><i class="fa fa-bell"></i> Push Active</span>'
+                    : '<span class="label label-default" style="font-size:10px; margin-left:6px;">No Push</span>';
+                var lastTxt = fmtRelTime(p.last_seen || p.paired_at);
+                html += '<div style="display:flex; justify-content:space-between; align-items:center; padding:7px 0; border-top:1px solid rgba(128,128,128,0.18);">' +
+                        '<div style="text-align:left; display:flex; align-items:center; flex-wrap:wrap; gap:4px;">' +
+                        '<i class="fa ' + iconCls + '" style="width:16px; text-align:center; color:#38bdf8;"></i> ' +
+                        '<strong>' + safeLbl + '</strong> ' +
+                        '<span class="text-muted" style="font-size:11px;">(' + safePlat + ' &middot; ' + safeId.slice(0, 8) + ')</span>' +
+                        (compact ? '' : pushBadge) +
+                        (compact ? '' : ' <span class="text-muted" style="font-size:11px; margin-left:8px;"><i class="fa fa-clock-o"></i> Last seen ' + lastTxt + '</span>') +
+                        '</div>' +
+                        '<button type="button" class="btn btn-xs btn-danger btn-revoke-native-phone" data-pid="' + safeId + '"><i class="fa fa-ban"></i> Revoke</button>' +
+                        '</div>';
             });
+            return html;
+        }
+
+        function refreshCompanionStatus() {
+            ajaxGet('/api/kiddogate/service/relayStatus', {}, function(st) {
+                var phones = (st && Array.isArray(st.paired_phones)) ? st.paired_phones : [];
+                var badgeText, badgeCls;
+                if (!st || !st.enabled) {
+                    badgeText = 'Relay Off (LAN Only)';
+                    badgeCls = 'label label-default';
+                } else if (st.connected) {
+                    badgeText = 'Remote Relay Connected';
+                    badgeCls = 'label label-success';
+                } else {
+                    badgeText = 'Connecting... ' + (st.last_error || '');
+                    badgeCls = 'label label-warning';
+                }
+                $('#dash-companion-relay-badge').text(badgeText).attr('class', badgeCls);
+                $('#dash-companion-count').text(phones.length + (phones.length === 1 ? ' Paired Phone' : ' Paired Phones'));
+                $('#dash-companion-phones-list').html(renderPairedPhonesHtml(phones, false));
+
+                $('#native-relay-badge').text(badgeText).attr('class', badgeCls);
+                $('#native-paired-phones-list').html(renderPairedPhonesHtml(phones, true));
+            });
+        }
+
+        function loadNativeRelayModal(generateQr) {
+            refreshCompanionStatus();
             if (generateQr) {
                 $('#native-qr-container').html('<i class="fa fa-spinner fa-pulse fa-2x" style="margin-top:85px; color:#0f172a;"></i>');
                 ajaxCall('/api/kiddogate/service/createNativePairing', {}, function(res) {
@@ -656,6 +692,14 @@
             }
         }
 
+        refreshCompanionStatus();
+        $('#btn-refresh-companion-status').click(function() {
+            refreshCompanionStatus();
+        });
+        $('#btn-dash-pair-phone').click(function() {
+            $('#ModalNativePair').modal('show');
+            loadNativeRelayModal(true);
+        });
         $('#btn-open-native-pair-modal').click(function() {
             $('#ModalNativePair').modal('show');
             loadNativeRelayModal(true);
@@ -665,9 +709,11 @@
         });
         $(document).on('click', '.btn-revoke-native-phone', function() {
             var pid = $(this).data('pid');
-            if (!pid || !confirm('Revoke remote access for this paired phone immediately?')) return;
+            if (!pid || !confirm('Revoke access for this paired phone immediately?')) return;
+            var btn = $(this);
+            btn.prop('disabled', true);
             ajaxCall('/api/kiddogate/service/revokePairedPhone/' + encodeURIComponent(pid), {}, function() {
-                loadNativeRelayModal(false);
+                refreshCompanionStatus();
             });
         });
     });
@@ -702,6 +748,27 @@
     <div id="unknown-devices-banner" style="display:none; margin-bottom: 14px;"></div>
     <div class="row" id="profile-cards-container" style="display: flex; flex-wrap: wrap;">
         <div class="col-xs-12 text-muted"><i class="fa fa-spinner fa-pulse"></i> {{ lang._('Loading live profile status...') }}</div>
+    </div>
+</div>
+
+<div class="content-box" style="padding: 14px 15px; margin-bottom: 20px;">
+    <div class="clearfix" style="margin-bottom: 8px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:14px;"><i class="fa fa-mobile fa-lg" style="color:#38bdf8;"></i> {{ lang._('Companion Mobile Apps') }}</strong>
+            <span id="dash-companion-relay-badge" class="label label-default">Checking...</span>
+            <span id="dash-companion-count" class="text-muted" style="font-size:12px;"></span>
+        </div>
+        <div>
+            <button id="btn-refresh-companion-status" type="button" class="btn btn-default btn-xs" style="margin-right:4px;" title="Refresh status">
+                <i class="fa fa-refresh"></i>
+            </button>
+            <button id="btn-dash-pair-phone" type="button" class="btn btn-success btn-xs">
+                <i class="fa fa-qrcode"></i> {{ lang._('Pair Phone') }}
+            </button>
+        </div>
+    </div>
+    <div id="dash-companion-phones-list">
+        <div class="text-muted" style="font-size:12px;"><i class="fa fa-spinner fa-pulse"></i> {{ lang._('Loading paired mobile apps...') }}</div>
     </div>
 </div>
 
