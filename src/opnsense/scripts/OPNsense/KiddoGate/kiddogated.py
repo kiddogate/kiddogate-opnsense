@@ -4585,7 +4585,7 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                                 cooldown=300,
                                 event_type="blocked_attempts",
                             )
-                elif matched_sni and "." in matched_sni:
+                elif matched_sni and "." in matched_sni and not re.match(r"^\d+(\.\d+)+$", matched_sni):
                     # Record allowed Layer-7 TLS/QUIC SNI usage for Top Sites & Apps Today + Per-App Time Quotas + Bandwidth!
                     parts = matched_sni.split(".")
                     base_d = ".".join(parts[-2:]) if len(parts) >= 2 else matched_sni
@@ -6260,8 +6260,8 @@ def get_activity_logs_payload() -> Dict:
     # 4. Aggregate Top Sites & Apps Used Today per Child Profile (blending Unbound DuckDB + Suricata L7 SNI,
     #    filtering out noisy CDN / OS telemetry / captive-portal plumbing domains)
     TOP_SITES_NOISE_DOMAINS = {
-        "aaplimg.com", "apple-dns.net", "akadns.net", "akamai.net", "akamaiedge.net", "akamaihd.net",
-        "edgekey.net", "edgesuite.net", "fastly.net", "cloudfront.net", "msftncsi.com", "msftconnecttest.com",
+        "aaplimg.com", "apple-dns.net", "akadns.net", "akamai.net", "akamaiedge.net", "akamaihd.net", "akamaized.net",
+        "edgekey.net", "edgesuite.net", "fastly.net", "cloudfront.net", "ota-cloudfront.net", "msftncsi.com", "msftconnecttest.com",
         "tabletcaptiveportal.com", "firetvcaptiveportal.com", "pv-cdn.net", "digicert.com", "lencr.org",
         "pki.goog", "gstatic.com", "gvt1.com", "gvt2.com", "doubleclick.net", "googlesyndication.com",
         "googleadservices.com", "crashlytics.com", "app-measurement.com", "sentry.io", "scorecardresearch.com",
@@ -6302,6 +6302,8 @@ def get_activity_logs_payload() -> Dict:
         if not q_dom or "." not in q_dom or is_noisy_internal_domain(q_dom):
             return ""
         parts = q_dom.split(".")
+        if re.match(r"^\d+(\.\d+)+$", q_dom):
+            return ""
         base_dom = ".".join(parts[-2:]) if len(parts) >= 2 else q_dom
         if q_dom in TOP_SITES_NOISE_DOMAINS or base_dom in TOP_SITES_NOISE_DOMAINS:
             return ""
