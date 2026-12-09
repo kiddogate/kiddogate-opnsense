@@ -31,6 +31,7 @@ import syslog
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from typing import Any, Dict, Optional, Tuple
 
@@ -87,6 +88,7 @@ ALLOWED_REMOTE_ACTIONS = {
     "update_asn",
     "update_feeds",
     "register_push_token",
+    "test_push",
 }
 
 
@@ -638,6 +640,14 @@ class RelayDispatcher:
             resp_payload = {"result": "error", "message": f"Action not permitted remotely: {action}"}
         elif action == "register_push_token":
             resp_payload = self._save_push_token(phone_id, params)
+        elif action == "test_push":
+            resp_payload = send_encrypted_push_to_paired_phones(
+                title="🔔 KiddoGate Test Alert",
+                body="End-to-End Encrypted push notifications are working!",
+                event_type="test",
+                target_phone_id=phone_id,
+                sync_wait=True,
+            )
         else:
             resp_payload = self.action_executor(action, params)
 
@@ -661,6 +671,113 @@ class RelayDispatcher:
             _atomic_write_json(self.phones_path, phones, mode=0o600)
             return {"result": "ok"}
         return {"result": "error", "message": "Phone not found"}
+
+
+def _ws_to_push_http_url(ws_url: str) -> str:
+    clean = (ws_url or DEFAULT_RELAY_URL).strip()
+    if clean.startswith("wss://"):
+        base = "https://" + clean[6:]
+    elif clean.startswith("ws://"):
+        base = "http://" + clean[5:]
+    else:
+        base = clean
+    if base.endswith("/v1/router/ws"):
+        base = base[: -len("/v1/router/ws")]
+    return base.rstrip("/") + "/v1/push"
+
+
+def send_encrypted_push_to_paired_phones(
+    title: str,
+    body: str,
+    event_type: str = "alert",
+    extra: Optional[Dict[str, Any]] = None,
+    relay_ws_url: str = DEFAULT_RELAY_URL,
+    target_phone_id: str = "",
+    sync_wait: bool = False,
+) -> Dict[str, Any]:
+    """Encrypt a push alert per paired phone and dispatch via relay.kiddogate.com/v1/push."""
+    phones = _read_json(PAIRED_PHONES_PATH, {})
+    if not isinstance(phones, dict) or not phones:
+        return {"result": "skipped", "reason": "No paired phones"}
+
+    targets = []
+    for pid, p in phones.items():
+        if not isinstance(p, dict):
+            continue
+        if target_phone_id and pid != target_phone_id:
+            continue
+        tok = str(p.get("push_token") or "").strip()
+        if tok:
+            targets.append((pid, p, tok))
+
+    if not targets:
+        return {"result": "skipped", "reason": "No push tokens registered yet"}
+
+    ident = load_or_create_identity()
+    push_url = _ws_to_push_http_url(relay_ws_url)
+
+    def _deliver() -> Dict[str, Any]:
+        sent = 0
+        last_err = ""
+        for pid, p, tok in targets:
+            try:
+                now_ts = int(time.time())
+                nonce = os.urandom(12)
+                nonce_b64 = _b64e(nonce)
+                key = derive_session_key(
+                    ident["box_priv_b64"], p["box_pub_b64"], ident["router_id"], pid
+                )
+                aad = f"push:{ident['router_id']}:{pid}:{now_ts}".encode("utf-8")
+                pt_obj = {
+                    "title": str(title)[:100],
+                    "body": str(body)[:300],
+                    "event_type": str(event_type)[:32],
+                    "ts": now_ts,
+                }
+                if isinstance(extra, dict):
+                    pt_obj.update(extra)
+                ct = ChaCha20Poly1305(key).encrypt(
+                    nonce, json.dumps(pt_obj, separators=(",", ":")).encode("utf-8"), aad
+                )
+                ct_b64 = _b64e(ct)
+                sig_b64 = sign_ed25519(
+                    ident["sign_priv_b64"],
+                    f"push:{ident['router_id']}:{pid}:{now_ts}:{nonce_b64}",
+                )
+                req_body = json.dumps(
+                    {
+                        "v": 1,
+                        "router_id": ident["router_id"],
+                        "phone_id": pid,
+                        "platform": p.get("platform") or "ios",
+                        "push_token": tok,
+                        "ts": now_ts,
+                        "nonce": nonce_b64,
+                        "ciphertext": ct_b64,
+                        "sig": sig_b64,
+                    }
+                ).encode("utf-8")
+                req = urllib.request.Request(
+                    push_url,
+                    data=req_body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "User-Agent": "KiddoGate-OPNsense/3.3",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    if 200 <= resp.status < 300:
+                        sent += 1
+            except Exception as exc:
+                last_err = str(exc)
+                _log(f"Encrypted push delivery failed for {pid}: {exc}")
+        return {"result": "ok" if sent > 0 else "error", "sent": sent, "message": last_err}
+
+    if sync_wait:
+        return _deliver()
+    threading.Thread(target=_deliver, name="kiddogate-push", daemon=True).start()
+    return {"result": "queued", "targets": len(targets)}
 
 
 def execute_local_api_action(action: str, params: Dict[str, Any]) -> Dict[str, Any]:

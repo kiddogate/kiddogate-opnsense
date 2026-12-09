@@ -5136,6 +5136,18 @@ def send_webhook_notification(title: str, message: str, sync_wait: bool = False)
     SSRF-guarded via is_safe_public_https_url(); runs asynchronously by default so enforcement never blocks.
     """
     cfg = load_config()
+    if cfg["general"].get("remote_relay_enabled") == "1":
+        try:
+            from kiddogate.relay import send_encrypted_push_to_paired_phones
+            send_encrypted_push_to_paired_phones(
+                title=title,
+                body=message,
+                event_type="security_alert",
+                relay_ws_url=cfg["general"].get("remote_relay_url", ""),
+                sync_wait=False,
+            )
+        except Exception:
+            pass
     url = str(cfg["general"].get("webhook_url", "") or "").strip()
     if not url:
         return {"result": "skipped", "reason": "No webhook_url configured"}
