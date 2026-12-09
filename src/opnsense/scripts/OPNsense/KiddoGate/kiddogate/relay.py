@@ -652,6 +652,15 @@ class RelayDispatcher:
             _log(f"E2EE verification failed for phone_id={phone_id}: {e}")
             return None
 
+        # Update last_seen timestamp (throttled to once per 60s to avoid excess disk writes)
+        now_int = int(time.time())
+        if now_int - int(phone.get("last_seen") or 0) >= 60:
+            try:
+                phones[phone_id]["last_seen"] = now_int
+                _atomic_write_json(self.phones_path, phones, mode=0o600)
+            except Exception:
+                pass
+
         action = str(req_payload.get("action") or "").strip()
         params = req_payload.get("params") or {}
         if not isinstance(params, dict):
