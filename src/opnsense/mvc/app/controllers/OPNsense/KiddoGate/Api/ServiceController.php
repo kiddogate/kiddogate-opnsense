@@ -237,4 +237,67 @@ class ServiceController extends ApiMutableServiceControllerBase
         }
         return ["result" => "failed"];
     }
+
+    private function runRelayCli(array $args): array
+    {
+        $cmd = array_merge(
+            ['/usr/local/bin/python3', '/usr/local/opnsense/scripts/OPNsense/KiddoGate/kiddogate/relay.py'],
+            $args
+        );
+        $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $proc = @proc_open($cmd, $spec, $pipes);
+        if (!is_resource($proc)) {
+            return ["result" => "error", "message" => "Failed to start relay CLI"];
+        }
+        fclose($pipes[0]);
+        $out = stream_get_contents($pipes[1]);
+        $err = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($proc);
+        $decoded = json_decode(trim((string)$out), true);
+        return is_array($decoded) ? $decoded : ["result" => "error", "message" => trim((string)$err) ?: "Invalid relay output"];
+    }
+
+    /**
+     * Get live Zero-Knowledge E2EE Remote Relay connection status & paired mobile phones.
+     */
+    public function relayStatusAction()
+    {
+        $mdl = new \OPNsense\KiddoGate\KiddoGate();
+        $st = $this->runRelayCli(['--status']);
+        $st['enabled'] = ((string)$mdl->general->remote_relay_enabled === '1');
+        $st['relay_url'] = trim((string)$mdl->general->remote_relay_url) ?: 'wss://relay.kiddogate.com/v1/router/ws';
+        return $st;
+    }
+
+    /**
+     * Generate a 90-second single-use LAN QR pairing session for the Native iOS/Android App.
+     */
+    public function createNativePairingAction()
+    {
+        if ($this->request->isPost()) {
+            $mdl = new \OPNsense\KiddoGate\KiddoGate();
+            $serverIp = trim((string)($_SERVER['SERVER_ADDR'] ?? '192.168.1.1'));
+            $safeHost = filter_var($serverIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false ? $serverIp : '192.168.1.1';
+            $lanUrl = 'http://' . $safeHost . ':8088';
+            $relayUrl = trim((string)$mdl->general->remote_relay_url) ?: 'wss://relay.kiddogate.com/v1/router/ws';
+            return $this->runRelayCli(['--create-pairing', '--lan-url', $lanUrl, '--relay-url', $relayUrl]);
+        }
+        return ["result" => "failed"];
+    }
+
+    /**
+     * Revoke a specific paired Native Mobile App phone by UUID.
+     */
+    public function revokePairedPhoneAction($phoneId = null)
+    {
+        if ($this->request->isPost()) {
+            $pid = trim((string)($phoneId ?: $this->request->getPost('phone_id', 'string', '')));
+            if (preg_match('/^[0-9a-f-]{36}$/i', $pid)) {
+                return $this->runRelayCli(['--revoke', $pid]);
+            }
+        }
+        return ["result" => "failed"];
+    }
 }

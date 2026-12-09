@@ -613,6 +613,63 @@
                 hideDesktopBusy();
             });
         });
+
+        function loadNativeRelayModal(generateQr) {
+            ajaxGet('/api/kiddogate/service/relayStatus', {}, function(st) {
+                var badge = $('#native-relay-badge');
+                if (!st || !st.enabled) {
+                    badge.text('Relay Off (LAN Only)').attr('class', 'label label-default');
+                } else if (st.connected) {
+                    badge.text('Connected to relay.kiddogate.com').attr('class', 'label label-success');
+                } else {
+                    badge.text('Connecting... ' + (st.last_error || '')).attr('class', 'label label-warning');
+                }
+                var listEl = $('#native-paired-phones-list');
+                var phones = (st && Array.isArray(st.paired_phones)) ? st.paired_phones : [];
+                if (!phones.length) {
+                    listEl.html('<div class="text-muted" style="font-size:12px;">No native phones paired yet.</div>');
+                } else {
+                    var html = '';
+                    phones.forEach(function(p) {
+                        var safeLbl = $('<div>').text(p.label || 'Parent Phone').html();
+                        var safePlat = $('<div>').text(p.platform || 'mobile').html();
+                        var safeId = $('<div>').text(p.phone_id || '').html();
+                        html += '<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-top:1px solid rgba(128,128,128,0.2);">' +
+                                '<div style="text-align:left;"><strong>' + safeLbl + '</strong> <span class="text-muted" style="font-size:11px;">(' + safePlat + ' &middot; ' + safeId.slice(0, 8) + ')</span></div>' +
+                                '<button type="button" class="btn btn-xs btn-danger btn-revoke-native-phone" data-pid="' + safeId + '">Revoke</button>' +
+                                '</div>';
+                    });
+                    listEl.html(html);
+                }
+            });
+            if (generateQr) {
+                $('#native-qr-container').html('<i class="fa fa-spinner fa-pulse fa-2x" style="margin-top:85px; color:#0f172a;"></i>');
+                ajaxCall('/api/kiddogate/service/createNativePairing', {}, function(res) {
+                    if (res && res.result === 'ok' && res.pairing) {
+                        var uri = res.pairing.short_uri || ('kiddogate://pair?data=' + encodeURIComponent(btoa(JSON.stringify(res.pairing))));
+                        $('#native-qr-container').html(generateQrSvg(uri));
+                        $('#native-pair-code').val(uri);
+                    } else {
+                        $('#native-qr-container').html('<span class="text-danger">Failed to generate pairing QR</span>');
+                    }
+                });
+            }
+        }
+
+        $('#btn-open-native-pair-modal').click(function() {
+            $('#ModalNativePair').modal('show');
+            loadNativeRelayModal(true);
+        });
+        $('#btn-regen-native-qr').click(function() {
+            loadNativeRelayModal(true);
+        });
+        $(document).on('click', '.btn-revoke-native-phone', function() {
+            var pid = $(this).data('pid');
+            if (!pid || !confirm('Revoke remote access for this paired phone immediately?')) return;
+            ajaxCall('/api/kiddogate/service/revokePairedPhone/' + encodeURIComponent(pid), {}, function() {
+                loadNativeRelayModal(false);
+            });
+        });
     });
 </script>
 
@@ -631,8 +688,11 @@
             <span id="pc-router-clock" style="display:none; font-size:13px; font-weight:600; padding:4px 12px; border-radius:999px; background:#1e293b; color:#f8fafc; border:1px solid #38bdf8; vertical-align:middle; margin-left:6px; letter-spacing:0.02em;"></span>
         </h3>
         <div class="pull-right">
+            <button id="btn-open-native-pair-modal" type="button" class="btn btn-success btn-sm" style="margin-right: 6px;">
+                <i class="fa fa-qrcode"></i> {{ lang._('Pair Native App (E2EE)') }}
+            </button>
             <button id="btn-open-mobile-modal" type="button" class="btn btn-info btn-sm" style="margin-right: 6px;">
-                <i class="fa fa-mobile fa-lg"></i> {{ lang._('Companion Mobile App (QR / Link)') }}
+                <i class="fa fa-mobile fa-lg"></i> {{ lang._('Web App (QR / Link)') }}
             </button>
             <a href="/ui/kiddogate/profiles" class="btn btn-primary btn-sm">
                 <i class="fa fa-sliders"></i> {{ lang._('Manage Profiles, Devices, Schedules & Activity Logs') }}
@@ -652,6 +712,41 @@
         <button class="btn btn-primary" id="saveAct" type="button">
             <b>{{ lang._('Apply General Settings') }}</b> <i id="saveAct_progress"></i>
         </button>
+    </div>
+</div>
+
+<!-- Native iOS/Android App E2EE Pairing Modal -->
+<div class="modal fade" id="ModalNativePair" tabindex="-1" role="dialog">
+    <div class="modal-dialog" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <button type="button" class="close" data-dismiss="modal"><span>&times;</span></button>
+                <h4 class="modal-title"><i class="fa fa-qrcode"></i> {{ lang._('Pair KiddoGate Native App (iOS / Android)') }}</h4>
+            </div>
+            <div class="modal-body" style="text-align: center;">
+                <div style="margin-bottom: 10px;">
+                    <span id="native-relay-badge" class="label label-default">Checking relay status...</span>
+                </div>
+                <p class="text-muted">
+                    {{ lang._('Open the KiddoGate Native App on your iPhone or Android while on Home Wi-Fi and scan this 90-second single-use E2EE pairing QR code:') }}
+                </p>
+                <div id="native-qr-container" style="margin: 12px auto; background: #fff; padding: 14px; display: inline-block; border-radius: 12px; min-width: 228px; min-height: 228px;"></div>
+                <div class="form-group" style="margin-top: 10px; text-align: left;">
+                    <label>{{ lang._('Or copy pairing code:') }}</label>
+                    <input type="text" id="native-pair-code" class="form-control" readonly onclick="this.select();" />
+                </div>
+                <div style="margin-top: 14px; text-align: left;">
+                    <strong>{{ lang._('Paired Mobile Phones:') }}</strong>
+                    <div id="native-paired-phones-list" style="margin-top: 6px;"></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" id="btn-regen-native-qr" class="btn btn-info pull-left">
+                    <i class="fa fa-refresh"></i> {{ lang._('Generate New QR') }}
+                </button>
+                <button type="button" class="btn btn-default" data-dismiss="modal">{{ lang._('Close') }}</button>
+            </div>
+        </div>
     </div>
 </div>
 

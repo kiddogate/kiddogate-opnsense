@@ -84,6 +84,18 @@
         <help>Optional HTTPS URL to a KiddoGate catalog.json (e.g. GitHub raw URL) to automatically merge new app &amp; category domains weekly or when clicking Refresh Feeds.</help>
     </field>
     <field>
+        <id>kiddogate.general.quarantine_randomized_macs</id>
+        <label>Quarantine Unknown New &amp; Rotated-MAC Devices</label>
+        <type>checkbox</type>
+        <help>Automatically quarantine brand-new or randomized-MAC devices joining your Wi-Fi until you Trust or Assign them. Off by default.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.quarantine_default_profile</id>
+        <label>Quarantine Action (Blank=Block Internet, __safe_guest__, __alert_only__, or Profile UUID)</label>
+        <type>text</type>
+        <help>Leave blank to block internet (router anti-lockout stays open), set to __safe_guest__ for Adult/VPN filtering, __alert_only__ for alerts without blocking, or paste a child profile UUID.</help>
+    </field>
+    <field>
         <id>kiddogate.general.kill_states_on_block</id>
         <label>Terminate Active Connections on Policy Change</label>
         <type>checkbox</type>
@@ -97,8 +109,20 @@
     </field>
     <field>
         <id>kiddogate.general.mobile_pin</id>
-        <label>Companion Mobile App Parent Passcode</label>
+        <label>Companion Web App Parent Passcode</label>
         <type>text</type>
-        <help>Strong Parent Passcode used to sign into the Companion Mobile App (leave blank to auto-generate a random 10-character alphanumeric passcode, or pair via the QR code button at the top of the dashboard).</help>
+        <help>Strong Parent Passcode used to sign into the Companion Web App (leave blank to auto-generate a random 10-character alphanumeric passcode, or pair via the QR code button at the top of the dashboard).</help>
+    </field>
+    <field>
+        <id>kiddogate.general.remote_relay_enabled</id>
+        <label>Enable Native App Remote Access (Zero-Knowledge E2EE Relay)</label>
+        <type>checkbox</type>
+        <help>Maintains one outbound TLS 1.3 WebSocket to relay.kiddogate.com with zero open WAN ports so paired iOS/Android parent apps can manage KiddoGate over 5G/LTE and receive encrypted push alerts. Off by default.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.remote_relay_url</id>
+        <label>Remote Access E2EE Relay URL</label>
+        <type>text</type>
+        <help>Default: wss://relay.kiddogate.com/v1/router/ws</help>
     </field>
 </form>
