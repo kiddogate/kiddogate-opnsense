@@ -3003,6 +3003,7 @@ def sync_unbound_dns(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
     if primary_lan_ip and primary_lan_ip != "127.0.0.1":
         server_lines.append('local-zone: "kiddogate.lan." static')
         server_lines.append(f'local-data: "kiddogate.lan. IN A {primary_lan_ip}"')
+        server_lines.append(f'local-data: "ask.kiddogate.lan. IN A {primary_lan_ip}"')
         server_lines.append(f'local-data: "blocked.kiddogate.lan. IN A {primary_lan_ip}"')
         server_lines.append('local-zone: "familyshield.lan." static')
         server_lines.append(f'local-data: "familyshield.lan. IN A {primary_lan_ip}"')

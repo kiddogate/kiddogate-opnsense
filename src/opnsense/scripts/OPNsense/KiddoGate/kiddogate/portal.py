@@ -376,7 +376,7 @@ def _render_block_portal_html(ctx: Dict, requested_host: str = "") -> str:
         quota_txt = f"{used_m}m / {lim_m}m" if lim_m > 0 else f"{used_m}m (Unlimited)"
         stats_html += f'<div class="stat-row"><span>Device</span><strong>{dev_name}</strong></div>'
         stats_html += f'<div class="stat-row"><span>Screen Time Today</span><strong>{html.escape(quota_txt)}</strong></div>'
-        if clean_host and clean_host not in ("kiddogate.lan", "blocked.kiddogate.lan", "familyshield.lan", "blocked.familyshield.lan"):
+        if clean_host and clean_host not in ("kiddogate.lan", "ask.kiddogate.lan", "blocked.kiddogate.lan", "familyshield.lan", "blocked.familyshield.lan"):
             stats_html += f'<div class="stat-row"><span>Requested Site</span><strong>{clean_host}</strong></div>'
 
         exceeded_apps = [aq for aq in (ctx.get("app_quotas_status") or []) if aq.get("exceeded")]
@@ -639,7 +639,7 @@ def _ensure_self_signed_cert() -> Tuple[str, str]:
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, "KiddoGate"),
         ])
         now_u = datetime.datetime.now(datetime.timezone.utc)
-        san_list: List[Any] = [x509.DNSName("kiddogate.lan"), x509.DNSName("localhost")]
+        san_list: List[Any] = [x509.DNSName("kiddogate.lan"), x509.DNSName("ask.kiddogate.lan"), x509.DNSName("localhost")]
         try:
             san_list.append(x509.IPAddress(ipaddress.ip_address(lan_ip)))
         except Exception:
@@ -690,7 +690,8 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
     """
     CAPTIVE_PATHS = {
         "/hotspot-detect.html", "/library/test/success.html", "/generate_204",
-        "/gen_204", "/connecttest.txt", "/ncsi.txt", "/canonical.html", "/success.txt"
+        "/gen_204", "/connecttest.txt", "/ncsi.txt", "/canonical.html", "/success.txt",
+        "/redirect", "/kindle-wifi/wifistub.html", "/mobile/status.php", "/check_network_status.txt"
     }
 
     class PortalHandler(BaseHTTPRequestHandler):
@@ -841,6 +842,33 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
                 return
 
             ctx = _lookup_client_portal_context(cip)
+
+            if path_l == "/capport":
+                # RFC 8910 Captive Portal API JSON for modern iOS 14+ / Android 11+ / macOS sheets
+                lan_ip = get_primary_lan_ipv4()
+                en_p, tls_m, _ = _get_portal_tls_settings()
+                portal_url = (
+                    f"https://{lan_ip}:{BLOCK_PORTAL_HTTPS_PORT}/blocked"
+                    if (en_p and tls_m in ("self_signed", "custom_cert"))
+                    else f"http://{lan_ip}:{BLOCK_PORTAL_PORT}/blocked"
+                )
+                cap_obj = (
+                    {
+                        "captive": True,
+                        "user-portal-url": portal_url,
+                        "can-extend-session": True,
+                    }
+                    if ctx.get("is_blocked")
+                    else {"captive": False}
+                )
+                payload = json.dumps(cap_obj).encode("utf-8")
+                self.send_response(200)
+                self._send_sec_headers()
+                self.send_header("Content-Type", "application/captive+json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
 
             if path_l == "/status":
                 payload = json.dumps({
