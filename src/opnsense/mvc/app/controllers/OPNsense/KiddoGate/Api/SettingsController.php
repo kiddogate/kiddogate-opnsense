@@ -11,6 +11,44 @@ class SettingsController extends ApiMutableModelControllerBase
     protected static $internalModelName = 'kiddogate';
     protected static $internalModelClass = 'OPNsense\KiddoGate\KiddoGate';
 
+    /**
+     * Enrich quarantine_default_profile with dynamic dropdown options
+     * (Block Internet, Safe Guest, Alert Only, plus all configured child profiles).
+     */
+    public function getAction()
+    {
+        $result = parent::getAction();
+        if (isset($result['kiddogate']['general'])) {
+            $current = trim((string)($result['kiddogate']['general']['quarantine_default_profile'] ?? ''));
+            $options = [
+                '' => [
+                    'value' => 'Block Internet (Quarantine)',
+                    'selected' => ($current === '') ? 1 : 0,
+                ],
+                '__safe_guest__' => [
+                    'value' => 'Safe Guest (Block Adult, Gambling & VPNs)',
+                    'selected' => ($current === '__safe_guest__') ? 1 : 0,
+                ],
+                '__alert_only__' => [
+                    'value' => 'Alert Only (Notify Without Blocking)',
+                    'selected' => ($current === '__alert_only__') ? 1 : 0,
+                ],
+            ];
+            $mdl = $this->getModel();
+            foreach ($mdl->profiles->profile->iterateItems() as $pUuid => $pNode) {
+                $pName = trim((string)$pNode->name);
+                if ($pName !== '') {
+                    $options[(string)$pUuid] = [
+                        'value' => 'Assign to Profile: ' . $pName,
+                        'selected' => ($current === (string)$pUuid) ? 1 : 0,
+                    ];
+                }
+            }
+            $result['kiddogate']['general']['quarantine_default_profile'] = $options;
+        }
+        return $result;
+    }
+
     // Profile CRUD
     public function searchProfileAction()
     {
