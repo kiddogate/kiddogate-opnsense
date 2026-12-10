@@ -844,8 +844,8 @@ switch ($action) {
             if (isset($jsonBody['name'])) {
                 $node->name = trim($jsonBody['name']);
             }
-            if (isset($jsonBody['profile_uuid'])) {
-                $node->profile = trim($jsonBody['profile_uuid']);
+            if (isset($jsonBody['profile_uuid']) || isset($jsonBody['profile'])) {
+                $node->profile = trim($jsonBody['profile_uuid'] ?? $jsonBody['profile'] ?? '');
             }
             if (isset($jsonBody['mode'])) {
                 $node->mode = trim($jsonBody['mode']);
@@ -955,7 +955,7 @@ switch ($action) {
 
     case 'allow_domain':
         $profileName = trim($jsonBody['profile'] ?? '');
-        $profileUuid = trim($jsonBody['uuid'] ?? '');
+        $profileUuid = trim($jsonBody['uuid'] ?? $jsonBody['profile_uuid'] ?? '');
         $domain = strtolower(trim($jsonBody['domain'] ?? ''));
         if (!empty($domain) && pcValidDomain($domain) && (!empty($profileName) || pcValidUuid($profileUuid))) {
             $targetNode = null;
@@ -986,7 +986,7 @@ switch ($action) {
 
     case 'block_domain':
         $profileName = trim($jsonBody['profile'] ?? '');
-        $profileUuid = trim($jsonBody['uuid'] ?? '');
+        $profileUuid = trim($jsonBody['uuid'] ?? $jsonBody['profile_uuid'] ?? '');
         $domain = strtolower(trim($jsonBody['domain'] ?? ''));
         if (!empty($domain) && pcValidDomain($domain) && (!empty($profileName) || pcValidUuid($profileUuid))) {
             $targetNode = null;

@@ -2434,30 +2434,45 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                 "is_randomized": is_randomized_mac(mac) if mac else False
             })
 
-    # Optional New / Rotated Device Quarantine (OFF by default; baseline-trusts existing LAN MACs on enable)
+    # New / Unknown LAN Device Detection & Optional Quarantine
     quarantine_enabled = cfg["general"].get("quarantine_randomized_macs", "0") == "1"
     q_prof_uid = (cfg["general"].get("quarantine_default_profile") or "").strip()
     quarantined_ips_out: List[str] = []
     quarantined_block_ips: List[str] = []
     safe_guest_devices: List[Dict] = []
-    if quarantine_enabled:
-        trusted_macs = {str(m).strip().lower() for m in state.get("trusted_unknown_macs", []) if m}
-        local_router_ips = set(get_opnsense_local_interface_ips())
-        q_notified = state.setdefault("quarantine_notified_macs", {})
-        now_q_ts = time.time()
-        for a_mac, a_ip in arp_map.items():
-            if not a_mac or not a_ip:
+
+    trusted_macs, trusted_hosts = load_trusted_devices(state)
+    local_router_ips = set(get_opnsense_local_interface_ips())
+    q_notified = state.setdefault("quarantine_notified_macs", {})
+    now_q_ts = time.time()
+
+    # On a brand-new install with no trusted baseline yet, seed currently-online MACs once
+    # so we don't blast 20 alerts for pre-existing LAN devices; every future new device alerts immediately.
+    if not state.get("unknown_notify_seeded"):
+        state["unknown_notify_seeded"] = True
+        if not trusted_macs and not q_notified:
+            for a_mac in arp_map.keys():
+                if a_mac:
+                    q_notified[a_mac] = int(now_q_ts)
+
+    for a_mac, a_ip in arp_map.items():
+        if not a_mac or not a_ip:
+            continue
+        if a_mac in configured_macs or a_mac in trusted_macs or a_ip in configured_ips or a_ip in local_router_ips:
+            continue
+        try:
+            ip_obj = ipaddress.IPv4Address(a_ip)
+            if not ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local:
                 continue
-            if a_mac in configured_macs or a_mac in trusted_macs or a_ip in configured_ips or a_ip in local_router_ips:
-                continue
-            try:
-                ip_obj = ipaddress.IPv4Address(a_ip)
-                if not ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local:
-                    continue
-            except ValueError:
-                continue
+        except ValueError:
+            continue
+
+        d_host = dhcp_by_mac.get(a_mac) or dhcp_by_ip.get(a_ip) or a_ip
+        if d_host and not is_generic_device_hostname(d_host) and d_host.lower() in trusted_hosts:
+            continue
+
+        if quarantine_enabled:
             quarantined_ips_out.append(a_ip)
-            d_host = dhcp_by_mac.get(a_mac) or dhcp_by_ip.get(a_ip) or a_ip
             q_dev_obj = {
                 "uuid": f"quarantine-{a_mac.replace(':', '')}",
                 "name": f"?? {d_host} (Quarantined)",
@@ -2481,26 +2496,30 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
             else:
                 quarantined_block_ips.append(a_ip)
                 mode_desc = "internet blocked (router/KiddoGate allowed)"
-            # Push 1 instant alert per newly quarantined MAC (1h cooldown)
-            if now_q_ts - float(q_notified.get(a_mac, 0)) > 3600:
-                q_notified[a_mac] = int(now_q_ts)
-                append_activity_event(
-                    state,
-                    "Quarantine",
-                    "New / Rotated Device Detected" if q_prof_uid == "__alert_only__" else "New / Rotated Device Quarantined",
-                    f"{d_host} ({a_ip}, MAC {a_mac}) - {mode_desc}. Approve or assign in Devices.",
-                    log_enabled
+        else:
+            mode_desc = "unassigned (not blocked)"
+
+        # Push 1 instant alert per newly seen unknown MAC (1h cooldown), whether Quarantine is ON or OFF
+        if now_q_ts - float(q_notified.get(a_mac, 0)) > 3600:
+            q_notified[a_mac] = int(now_q_ts)
+            is_alert_only = (not quarantine_enabled) or (q_prof_uid == "__alert_only__")
+            append_activity_event(
+                state,
+                "Quarantine" if quarantine_enabled else "New Device",
+                "New / Unknown Device Detected" if is_alert_only else "New / Rotated Device Quarantined",
+                f"{d_host} ({a_ip}, MAC {a_mac}) - {mode_desc}. Approve or assign in Devices.",
+                log_enabled
+            )
+            if (cfg["general"].get("webhook_url") or "").strip() or cfg["general"].get("remote_relay_enabled") == "1":
+                send_webhook_notification(
+                    "New Device Alert" if is_alert_only else "New Device Quarantined",
+                    f"{d_host} ({a_ip}, MAC {a_mac}) joined your network ({mode_desc}). Open KiddoGate -> Devices to trust or assign.",
+                    sync_wait=False,
+                    event_type="new_devices",
                 )
-                if (cfg["general"].get("webhook_url") or "").strip() or cfg["general"].get("remote_relay_enabled") == "1":
-                    send_webhook_notification(
-                        "New Device Alert" if q_prof_uid == "__alert_only__" else "New Device Quarantined",
-                        f"{d_host} ({a_ip}, MAC {a_mac}) joined Wi-Fi ({mode_desc}). Open KiddoGate -> Devices to trust or assign.",
-                        sync_wait=False,
-                        event_type="new_devices",
-                    )
-        if len(q_notified) > 200:
-            for old_m, _ in sorted(q_notified.items(), key=lambda kv: kv[1])[:-150]:
-                q_notified.pop(old_m, None)
+    if len(q_notified) > 200:
+        for old_m, _ in sorted(q_notified.items(), key=lambda kv: kv[1])[:-150]:
+            q_notified.pop(old_m, None)
     state["known_randomized_macs"] = []
     state["quarantined_ips"] = sorted(set(quarantined_ips_out))
     state["quarantined_block_ips"] = sorted(set(quarantined_block_ips))
@@ -2572,6 +2591,51 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                 active_homework_sched = s["name"]
                 homework_mode = True
                 break
+
+        # Notify parent phones when a Bedtime / Block or Homework schedule kicks in
+        sched_state_map = state.setdefault("active_schedule_state", {})
+        cur_sched_key = (
+            f"block:{active_block_sched}"
+            if active_block_sched
+            else (f"hw:{active_homework_sched}" if active_homework_sched else "")
+        )
+        if elapsed_sec > 0 and prof["enabled"] == "1":
+            if uid in sched_state_map and cur_sched_key and cur_sched_key != sched_state_map[uid]:
+                has_push_ch = bool((cfg["general"].get("webhook_url") or "").strip()) or cfg["general"].get("remote_relay_enabled") == "1"
+                if active_block_sched:
+                    until_txt = f" until {active_block_sched_end}" if active_block_sched_end else ""
+                    append_activity_event(
+                        state,
+                        prof["name"],
+                        f"Schedule Active: {active_block_sched}",
+                        f"{prof['name']} internet paused by schedule{until_txt}.",
+                        log_enabled,
+                    )
+                    if has_push_ch:
+                        send_webhook_notification(
+                            f"🌙 {active_block_sched}: {prof['name']}",
+                            f"{prof['name']}'s internet is now paused by schedule{until_txt}.",
+                            sync_wait=False,
+                            event_type="quotas",
+                        )
+                elif active_homework_sched:
+                    append_activity_event(
+                        state,
+                        prof["name"],
+                        f"Schedule Active: {active_homework_sched}",
+                        f"Homework Focus Mode started automatically for {prof['name']}.",
+                        log_enabled,
+                    )
+                    if has_push_ch:
+                        send_webhook_notification(
+                            f"📚 {active_homework_sched}: {prof['name']}",
+                            f"Homework Focus Mode started automatically for {prof['name']}.",
+                            sync_wait=False,
+                            event_type="quotas",
+                        )
+            sched_state_map[uid] = cur_sched_key
+        elif uid not in sched_state_map:
+            sched_state_map[uid] = cur_sched_key
 
         # Update quota usage if any device in this profile is actively transmitting and profile is not blocked
         # Automatically choose Weekend Quota on Saturday (5) & Sunday (6) if weekend_quota_minutes > 0!

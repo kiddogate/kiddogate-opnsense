@@ -669,6 +669,13 @@
                 }
                 $('#dash-companion-relay-badge').text(badgeText).attr('class', badgeCls);
                 $('#dash-companion-count').text(phones.length + (phones.length === 1 ? ' Paired Phone' : ' Paired Phones'));
+                var rid = (st && st.router_id) ? String(st.router_id) : '';
+                if (rid) {
+                    $('#dash-support-router-id').text(rid);
+                    $('#dash-support-router-row').css('display', 'flex');
+                } else {
+                    $('#dash-support-router-row').hide();
+                }
                 $('#dash-companion-phones-list').html(renderPairedPhonesHtml(phones, false));
 
                 $('#native-relay-badge').text(badgeText).attr('class', badgeCls);
@@ -695,6 +702,28 @@
         refreshCompanionStatus();
         $('#btn-refresh-companion-status').click(function() {
             refreshCompanionStatus();
+        });
+        $('#btn-copy-router-id').click(function() {
+            var rid = $('#dash-support-router-id').text().trim();
+            if (!rid) return;
+            var $btn = $(this);
+            var done = function() {
+                var orig = $btn.html();
+                $btn.html('<i class="fa fa-check"></i> Copied');
+                setTimeout(function() { $btn.html(orig); }, 1800);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(rid).then(done).catch(function() {
+                    window.prompt('Copy Router Support ID:', rid);
+                });
+            } else {
+                var ta = document.createElement('textarea');
+                ta.value = rid;
+                document.body.appendChild(ta);
+                ta.select();
+                try { document.execCommand('copy'); done(); } catch (e) { window.prompt('Copy Router Support ID:', rid); }
+                document.body.removeChild(ta);
+            }
         });
         $('#btn-dash-pair-phone').click(function() {
             $('#ModalNativePair').modal('show');
@@ -766,6 +795,15 @@
                 <i class="fa fa-qrcode"></i> {{ lang._('Pair Phone') }}
             </button>
         </div>
+    </div>
+    <div id="dash-support-router-row" style="display:none; margin-bottom: 8px; padding: 6px 10px; border-radius: 6px; background: rgba(128,128,128,0.08); align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+        <div style="font-size:12px;">
+            <span class="text-muted"><i class="fa fa-life-ring"></i> {{ lang._('Router Support ID:') }}</span>
+            <code id="dash-support-router-id" style="margin-left:6px; font-size:12px; user-select:all;"></code>
+        </div>
+        <button id="btn-copy-router-id" type="button" class="btn btn-default btn-xs" title="Copy Router Support ID">
+            <i class="fa fa-copy"></i> {{ lang._('Copy ID') }}
+        </button>
     </div>
     <div id="dash-companion-phones-list">
         <div class="text-muted" style="font-size:12px;"><i class="fa fa-spinner fa-pulse"></i> {{ lang._('Loading paired mobile apps...') }}</div>
