@@ -2727,7 +2727,7 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
             if elapsed_sec > 0 and device_ips and os.path.exists("/var/unbound/data/unbound.duckdb"):
                 try:
                     import duckdb  # type: ignore
-                    con = duckdb.connect("/var/unbound/data/unbound.duckdb", read_only=True)
+                    con = duckdb.connect("/var/unbound/data/unbound.duckdb", read_only=True, config={"memory_limit": "32MB", "threads": 1})
                     placeholders = ",".join("?" for _ in device_ips)
                     q_rows = con.execute(
                         f"SELECT DISTINCT domain FROM query WHERE rcode = 0 AND time >= ? AND client IN ({placeholders})",
@@ -4785,7 +4785,7 @@ def check_high_priority_dns_block_pushes(cfg: Dict, evaluated: Dict[str, Dict], 
     dns_rl = state.setdefault("push_dns_rl", {})
     try:
         import duckdb  # type: ignore
-        con = duckdb.connect("/var/unbound/data/unbound.duckdb", read_only=True)
+        con = duckdb.connect("/var/unbound/data/unbound.duckdb", read_only=True, config={"memory_limit": "32MB", "threads": 1})
         ips_list = list(ip_to_prof.keys())
         placeholders = ",".join("?" for _ in ips_list)
         rows = con.execute(
@@ -6175,7 +6175,7 @@ def get_activity_logs_payload() -> Dict:
     if os.path.exists(duckdb_path):
         try:
             import duckdb  # type: ignore
-            con = duckdb.connect(duckdb_path, read_only=True)
+            con = duckdb.connect(duckdb_path, read_only=True, config={"memory_limit": "32MB", "threads": 1})
             rows = con.execute(
                 "SELECT client, domain, rcode, COUNT(*) AS cnt, MAX(time) AS last_ts "
                 "FROM query WHERE rcode = 3 OR action IN (2, 3, 4) "
@@ -6397,7 +6397,7 @@ def get_activity_logs_payload() -> Dict:
             import duckdb  # type: ignore
             midnight_dt = datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
             midnight_ts = int(midnight_dt.timestamp())
-            con = duckdb.connect(duckdb_path, read_only=True)
+            con = duckdb.connect(duckdb_path, read_only=True, config={"memory_limit": "32MB", "threads": 1})
             t_rows = con.execute(
                 "SELECT client, domain, COUNT(*) AS cnt "
                 "FROM query WHERE rcode = 0 AND time >= ? "

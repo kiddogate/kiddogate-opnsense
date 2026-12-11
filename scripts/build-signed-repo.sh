@@ -23,7 +23,7 @@ PUB_KEY="${KEY_DIR}/kiddogate.pub"
 
 PKG_NAME="os-kiddogate"
 PKG_VERSION="${PKG_VERSION:-3.3.0}"
-REPO_URL="https://pkg.kiddogate.com"
+REPO_URL="${REPO_URL:-https://pkg.kiddogate.com}"
 
 # 1. Ensure RSA-4096 signing keypair exists (NEVER commit or upload private key!)
 mkdir -p "${KEY_DIR}"
@@ -113,32 +113,35 @@ cp -f "${OUT_DIR}/FreeBSD:14:amd64/"*.pkg "${OUT_DIR}/FreeBSD:14:aarch64/"
 echo "[*] Signing pkg repository catalogs..."
 pkg repo "${OUT_DIR}/FreeBSD:14:amd64" "${PRIV_KEY}"
 pkg repo "${OUT_DIR}/FreeBSD:14:aarch64" "${PRIV_KEY}"
+echo "[*] Verifying embedded signature in packagesite.pkg:"
+tar -tf "${OUT_DIR}/FreeBSD:14:amd64/packagesite.pkg"
 
 cp -f "${PUB_KEY}" "${OUT_DIR}/kiddogate.pub"
+PUB_KEY_CONTENT="$(cat "${PUB_KEY}")"
 
-# 4. Generate 1-line user bootstrap script (opnsense.sh) with pinned SHA-256 fingerprint
+# 4. Generate 1-line user bootstrap script (opnsense.sh) with pinned RSA-4096 public key
 cat <<EOF > "${OUT_DIR}/opnsense.sh"
 #!/bin/sh
 # KiddoGate Signed OPNsense Repository Bootstrap
-# Usage: fetch -o - https://pkg.kiddogate.com/opnsense.sh | sh
+# Usage: fetch -o - ${REPO_URL}/opnsense.sh | sh
 set -e
 
-FP_DIR="/usr/local/etc/pkg/fingerprints/KiddoGate/trusted"
+PUB_PATH="/usr/local/etc/pkg/kiddogate.pub"
 REPO_CONF="/usr/local/etc/pkg/repos/KiddoGate.conf"
 
 echo "[*] Registering signed KiddoGate OPNsense plugin repository..."
-mkdir -p "\${FP_DIR}" /usr/local/etc/pkg/repos
+mkdir -p /usr/local/etc/pkg/repos
 
-cat <<'FPEOF' > "\${FP_DIR}/kiddogate.2026"
-function: "sha256"
-fingerprint: "${FINGERPRINT}"
-FPEOF
+cat <<'PUBEOF' > "\${PUB_PATH}"
+${PUB_KEY_CONTENT}
+PUBEOF
+chmod 644 "\${PUB_PATH}"
 
 cat <<'REPOEOF' > "\${REPO_CONF}"
 KiddoGate: {
   url: "${REPO_URL}/\${ABI}",
-  signature_type: "fingerprints",
-  fingerprints: "/usr/local/etc/pkg/fingerprints/KiddoGate",
+  signature_type: "pubkey",
+  pubkey: "/usr/local/etc/pkg/kiddogate.pub",
   priority: 5,
   enabled: yes
 }
@@ -160,8 +163,9 @@ echo "    (Or install immediately via CLI: pkg install -y os-kiddogate)"
 EOF
 chmod 644 "${OUT_DIR}/opnsense.sh"
 
-# 5. Minimal index.html so browsing pkg.kiddogate.com directly shows clean setup instructions
-cat <<'HTMLEOF' > "${OUT_DIR}/index.html"
+# 5. GitHub Pages CNAME + clean index.html
+echo "pkg.kiddogate.com" > "${OUT_DIR}/CNAME"
+cat <<HTMLEOF > "${OUT_DIR}/index.html"
 <!doctype html>
 <html lang="en">
 <head>
@@ -176,7 +180,7 @@ cat <<'HTMLEOF' > "${OUT_DIR}/index.html"
 <body>
   <h1>🛡️ KiddoGate Signed OPNsense Repository</h1>
   <p>Run this one-time command on your OPNsense router to enable 1-click GUI installation and automatic updates in <strong>System → Firmware → Plugins</strong>:</p>
-  <pre><code>fetch -o - https://pkg.kiddogate.com/opnsense.sh | sh</code></pre>
+  <pre><code>fetch -o - ${REPO_URL}/opnsense.sh | sh</code></pre>
   <p>Documentation: <a href="https://kiddogate.com/docs.html">kiddogate.com/docs.html</a></p>
 </body>
 </html>
@@ -185,8 +189,7 @@ HTMLEOF
 echo ""
 echo "================================================================"
 echo "  Signed KiddoGate pkg repo built at: ${OUT_DIR}"
+echo "  Repo URL   : ${REPO_URL}"
 echo "  Package    : ${PKG_NAME}-${PKG_VERSION}.pkg"
 echo "  Fingerprint: ${FINGERPRINT}"
-echo "  Next step  : Copy ${OUT_DIR} to PC and publish to Cloudflare Pages:"
-echo "    npx.cmd wrangler pages deploy dist-pkg-repo --project-name kiddogate-pkg"
 echo "================================================================"
