@@ -2264,18 +2264,23 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
     active_pf_ips = get_active_pf_ips(state, elapsed_sec=elapsed_sec) if elapsed_sec > 0 else set()
     log_enabled = cfg["general"].get("log_blocks", "1") == "1"
 
-    # Build reverse index of all currently configured primary + historical MACs and IPs
+    # Build reverse index of all currently configured primary + historical MACs
+    # Only track IP-only entries (no MAC configured) in configured_ip_only so a stale offline IP
+    # reassigned by DHCP to a new/rotated MAC can never hide that new MAC from detection or quarantine!
     configured_macs: Set[str] = set()
-    configured_ips: Set[str] = set()
+    configured_ip_only: Set[str] = set()
     for dev in cfg["devices"].values():
         if dev["enabled"] != "1":
             continue
+        has_any_mac = False
         if dev["mac_address"]:
             configured_macs.add(dev["mac_address"].lower())
+            has_any_mac = True
         for hm in dev.get("mac_history", []):
             configured_macs.add(hm.lower())
-        if dev["ip_address"]:
-            configured_ips.add(dev["ip_address"])
+            has_any_mac = True
+        if not has_any_mac and dev["ip_address"]:
+            configured_ip_only.add(dev["ip_address"])
 
     # Build lookup of unconfigured online (mac, ip, live_hostname) entries from ARP table
     # and record first-seen timestamps for unconfigured randomized MACs (for disappear->appear correlation)
@@ -2331,7 +2336,6 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                 ip = new_arp_ip
             else:
                 ip = new_arp_ip
-            configured_ips.add(ip)
         else:
             # 2. Primary MAC is not at its old IP; check if any historical MAC in `mac_history` is active in ARP
             matched_hist_mac = ""
@@ -2342,7 +2346,6 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
             if matched_hist_mac:
                 ip = arp_map[matched_hist_mac]
                 mac = matched_hist_mac
-                configured_ips.add(ip)
             elif auto_track and tracked_host and not is_generic_device_hostname(tracked_host):
                 # 3. Check if the device rotated to a brand-new Randomized MAC with the EXACT same unique DHCP hostname
                 #    AND only if the device's previous MAC is offline (not simultaneously active in ARP)!
@@ -2359,7 +2362,6 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                     mac = u_mac
                     ip = u_ip
                     configured_macs.add(u_mac)
-                    configured_ips.add(u_ip)
                     unconfigured_arp.remove((u_mac, u_ip, u_host))
                     heal_device_mac_in_xml(
                         dev_uuid, u_mac, u_ip, old_mac, u_host,
@@ -2393,7 +2395,6 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                         mac = u_mac
                         ip = u_ip
                         configured_macs.add(u_mac)
-                        configured_ips.add(u_ip)
                         heal_device_mac_in_xml(dev_uuid, u_mac, u_ip, old_mac, tracked_host, False, dev["name"])
                         append_activity_event(
                             state,
@@ -2458,7 +2459,7 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
     for a_mac, a_ip in arp_map.items():
         if not a_mac or not a_ip:
             continue
-        if a_mac in configured_macs or a_mac in trusted_macs or a_ip in configured_ips or a_ip in local_router_ips:
+        if a_mac in configured_macs or a_mac in trusted_macs or a_ip in configured_ip_only or a_ip in local_router_ips:
             continue
         try:
             ip_obj = ipaddress.IPv4Address(a_ip)
@@ -2658,11 +2659,19 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                 d_ips = dobj.get("ips") or ([dobj.get("ip")] if dobj.get("ip") else [])
                 if any(dip in active_pf_ips for dip in d_ips):
                     dev_usage_map[d_uuid] = int(dev_usage_map.get(d_uuid, 0)) + elapsed_sec
+        arp_ips_set = set(arp_map.values())
         for dobj in devices:
             d_uuid = dobj.get("uuid", "")
+            d_mac = str(dobj.get("mac") or "").strip().lower()
             d_ips = dobj.get("ips") or ([dobj.get("ip")] if dobj.get("ip") else [])
             dobj["active_now"] = any(dip in active_pf_ips for dip in d_ips)
+            dobj["is_online"] = bool(
+                (d_mac in arp_map)
+                if d_mac
+                else (dobj["active_now"] or any(dip in arp_ips_set for dip in d_ips))
+            )
             dobj["used_minutes"] = round(int(dev_usage_map.get(d_uuid, 0)) / 60.0, 1) if d_uuid else 0.0
+        profile_is_online = any(d.get("is_online") for d in devices)
 
         used_min = round(used_sec / 60.0, 1)
 
@@ -2833,6 +2842,7 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
             "homework_mode": "1" if homework_mode else "0",
             "homework_until": homework_until_str,
             "effective_state": effective_state,
+            "is_online": profile_is_online,
             "active_schedule": active_block_sched or active_homework_sched or "",
             "active_schedule_end": active_block_sched_end,
             "temp_bypass_until": temp_bypass_until_str,
@@ -4988,7 +4998,7 @@ def build_unknown_device_alerts(cfg: Dict, state: Dict) -> List[Dict]:
     managed_fp_map = state.get("managed_device_fp", {})
 
     configured_macs: Set[str] = set()
-    configured_ips: Set[str] = set()
+    configured_ip_only: Set[str] = set()
     online_macs_now = {m.lower() for m in arp_map.keys()}
     offline_managed: List[Tuple[str, Dict, Dict]] = []
     profs_map = cfg.get("profiles", {})
@@ -5003,8 +5013,8 @@ def build_unknown_device_alerts(cfg: Dict, state: Dict) -> List[Dict]:
             hm_l = hm.lower()
             configured_macs.add(hm_l)
             d_macs.append(hm_l)
-        if d.get("ip_address"):
-            configured_ips.add(d["ip_address"])
+        if not d_macs and d.get("ip_address"):
+            configured_ip_only.add(d["ip_address"])
         if d.get("enabled") == "1" and d_macs and not any(m in online_macs_now for m in d_macs):
             mfp = managed_fp_map.get(dev_uid)
             if mfp and mfp.get("os_family"):
@@ -5028,7 +5038,7 @@ def build_unknown_device_alerts(cfg: Dict, state: Dict) -> List[Dict]:
 
     for mac, ip in arp_map.items():
         mac_l = mac.lower()
-        if mac_l in configured_macs or ip in configured_ips or mac_l in trusted_macs:
+        if mac_l in configured_macs or ip in configured_ip_only or mac_l in trusted_macs:
             continue
         is_rand = is_randomized_mac(mac_l)
         dhcp_h = dhcp_by_mac.get(mac_l) or ""
@@ -6334,7 +6344,10 @@ def get_activity_logs_payload() -> Dict:
         "mzstatic.com", "push.apple.com", "ess.apple.com", "ls.apple.com", "mesu.apple.com",
         "office.net", "live.net", "msedge.net", "sfx.ms", "virtualearth.net", "googleapis.com",
         "byteoversea.com", "ibytedtos.com", "ibyteimg.com", "ttwstatic.com", "snssdk.com",
-        "dns.msftncsi.com", "connectivitycheck.gstatic.com", "captive.apple.com"
+        "dns.msftncsi.com", "connectivitycheck.gstatic.com", "captive.apple.com",
+        "googleusercontent.com", "fastly-edge.com", "edge.apple", "media-amazon.com",
+        "ssl-images-amazon.com", "yastatic.net", "samsungcloud.com", "samsungapps.com",
+        "samsungosp.com", "samsungqbe.com", "apple-cloudkit.com", "icloud-content.com"
     }
     FRIENDLY_SITE_MAP = {
         "youtube.com": "YouTube", "googlevideo.com": "YouTube", "ytimg.com": "YouTube", "youtu.be": "YouTube",
@@ -6358,6 +6371,7 @@ def get_activity_logs_payload() -> Dict:
         "nintendo.net": "Nintendo", "nintendowifi.net": "Nintendo", "nintendo.com": "Nintendo",
         "playstation.net": "PlayStation", "playstation.com": "PlayStation",
         "amazon.com": "Amazon", "spotify.com": "Spotify", "scdn.co": "Spotify",
+        "linkedin.com": "LinkedIn", "licdn.com": "LinkedIn", "rockstargames.com": "GTA / Rockstar",
         "wikipedia.org": "Wikipedia", "khanacademy.org": "Khan Academy", "duolingo.com": "Duolingo"
     }
 
@@ -6426,7 +6440,7 @@ def get_activity_logs_payload() -> Dict:
     top_sites_list: List[Dict] = []
     for p_name, s_counts in prof_site_counts.items():
         bw_b = prof_site_bytes.get(p_name, {})
-        sorted_sites = sorted(s_counts.items(), key=lambda x: (bw_b.get(x[0], 0), x[1]), reverse=True)[:10]
+        sorted_sites = sorted(s_counts.items(), key=lambda x: (x[1], bw_b.get(x[0], 0)), reverse=True)[:10]
         if sorted_sites:
             top_sites_list.append({
                 "profile": p_name,

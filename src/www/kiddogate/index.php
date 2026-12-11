@@ -1620,8 +1620,9 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         const initial = (prof.name || 'C').charAt(0).toUpperCase();
         const avClass = 'av-' + (idx % 4);
         const devCount = (prof.devices || []).length;
-        let statusLabel = devCount > 0 ? 'Online' : 'No Devices';
-        let stClass = devCount > 0 ? 'st-allowed' : 'st-idle';
+        const isOnline = devCount > 0 && (prof.is_online !== false);
+        let statusLabel = devCount === 0 ? 'No Devices' : (isOnline ? 'Online' : 'Offline');
+        let stClass = isOnline ? 'st-allowed' : 'st-idle';
 
         if (prof.effective_state === 'disabled') {
           statusLabel = 'Disabled';

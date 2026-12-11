@@ -834,6 +834,7 @@ def send_encrypted_push_to_paired_phones(
                         "nonce": nonce_b64,
                         "ciphertext": ct_b64,
                         "sig": sig_b64,
+                        "event_type": event_type,
                     }
                 ).encode("utf-8")
                 req = urllib.request.Request(

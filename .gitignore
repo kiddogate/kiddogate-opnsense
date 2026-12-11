@@ -6,3 +6,6 @@ __pycache__/
 Thumbs.db
 *.pkg
 *.bak
+*.key
+dist-pkg-repo/
+pkg-keys/

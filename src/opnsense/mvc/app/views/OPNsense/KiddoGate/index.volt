@@ -308,10 +308,13 @@
 
                 $.each(data.profiles, function(idx, prof) {
                     var hasDevices = (prof.devices && prof.devices.length > 0);
-                    var badgeClass = hasDevices ? "label-success" : "label-default";
-                    var statusText = hasDevices ? "{{ lang._('Online / Allowed') }}" : "{{ lang._('No Devices') }}";
-                    var iconClass = hasDevices ? "fa-check-circle text-success" : "fa-minus-circle text-muted";
-                    var borderColor = hasDevices ? "#5cb85c" : "#6c757d";
+                    var isOnline = hasDevices && (prof.is_online !== false);
+                    var badgeClass = isOnline ? "label-success" : "label-default";
+                    var statusText = !hasDevices
+                        ? "{{ lang._('No Devices') }}"
+                        : (isOnline ? "{{ lang._('Online / Allowed') }}" : "{{ lang._('Offline / Allowed') }}");
+                    var iconClass = isOnline ? "fa-check-circle text-success" : "fa-minus-circle text-muted";
+                    var borderColor = isOnline ? "#5cb85c" : "#6c757d";
 
                     var escHtml = function(s) { return $('<div>').text(s || '').html(); };
                     if (prof.effective_state === "disabled") {
