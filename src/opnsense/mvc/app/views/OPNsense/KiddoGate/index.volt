@@ -692,7 +692,13 @@
                 $('#native-qr-container').html('<i class="fa fa-spinner fa-pulse fa-2x" style="margin-top:85px; color:#0f172a;"></i>');
                 ajaxCall('/api/kiddogate/service/createNativePairing', {}, function(res) {
                     if (res && res.result === 'ok' && res.pairing) {
-                        var uri = res.pairing.short_uri || ('kiddogate://pair?data=' + encodeURIComponent(btoa(JSON.stringify(res.pairing))));
+                        var p = res.pairing;
+                        var uri = (p.lan_url && p.pairing_nonce)
+                            ? ('kiddogate://pair?u=' + p.lan_url + '&n=' + p.pairing_nonce + '&fp=' + (p.fp || ''))
+                            : String(p.short_uri || '').replace(/&amp;/gi, '&');
+                        if (!uri) {
+                            uri = 'kiddogate://pair?data=' + encodeURIComponent(btoa(JSON.stringify(p)));
+                        }
                         $('#native-qr-container').html(generateQrSvg(uri));
                         $('#native-pair-code').val(uri);
                     } else {
