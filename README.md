@@ -81,7 +81,7 @@ sh ./scripts/run-diagnostics.sh
 
 ## KiddoGate Ecosystem
 - **Website & Setup Guide:** [kiddogate.com](https://kiddogate.com) • [Configuration Docs](https://kiddogate.com/docs.html) • **Support:** `support@kiddogate.com`
-- **Native Companion App & Encrypted Remote Relay:** Free on your home network; optional **KiddoGate Pro ($2.99/mo, 14-day free trial)** unlocks 5G/LTE remote access and instant encrypted push notifications for every paired parent phone on your router.
+- **Native Companion App & Encrypted Remote Relay:** Free on your home network; optional **KiddoGate Pro ($2.99/mo, 14-day free trial)** unlocks remote access from anywhere and instant encrypted push notifications for every paired parent phone on your router.
 - **Support the Project:** [ko-fi.com/kiddogate](https://ko-fi.com/kiddogate)
 - **Other Platforms:** Native pfSense CE port is planned for a future release.
 
