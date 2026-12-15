@@ -672,6 +672,9 @@
                 }
                 $('#dash-companion-relay-badge').text(badgeText).attr('class', badgeCls);
                 $('#dash-companion-count').text(phones.length + (phones.length === 1 ? ' Paired Phone' : ' Paired Phones'));
+                if (st && st.plugin_version) {
+                    $('#kg-plugin-version').text('v' + String(st.plugin_version)).show();
+                }
                 var rid = (st && st.router_id) ? String(st.router_id) : '';
                 if (rid) {
                     $('#dash-support-router-id').text(rid);
@@ -769,6 +772,10 @@
         <h3 class="pull-left" style="margin: 0; display:flex; align-items:center; gap:8px;">
             <img src="/kiddogate/logo.png?v=1" alt="KiddoGate" style="width:28px; height:28px; object-fit:contain;" />
             <span><strong>Kiddo<span style="color:#38bdf8;">Gate</span></strong> &middot; {{ lang._('Live Family Profiles') }}</span>
+            <span id="kg-plugin-version" class="label label-default" style="display:none; font-size:11px; vertical-align:middle;"></span>
+            <a href="/ui/core/firmware#updates" class="btn btn-default btn-xs" style="margin-left:2px;" title="{{ lang._('Check for os-kiddogate updates in OPNsense Firmware') }}">
+                <i class="fa fa-cloud-download"></i> {{ lang._('Updates') }}
+            </a>
             <span id="pc-router-clock" style="display:none; font-size:13px; font-weight:600; padding:4px 12px; border-radius:999px; background:#1e293b; color:#f8fafc; border:1px solid #38bdf8; vertical-align:middle; margin-left:6px; letter-spacing:0.02em;"></span>
         </h3>
         <div class="pull-right">

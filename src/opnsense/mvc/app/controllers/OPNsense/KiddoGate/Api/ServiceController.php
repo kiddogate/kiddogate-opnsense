@@ -259,8 +259,25 @@ class ServiceController extends ApiMutableServiceControllerBase
         return is_array($decoded) ? $decoded : ["result" => "error", "message" => trim((string)$err) ?: "Invalid relay output"];
     }
 
+    private function getInstalledPluginVersion(): string
+    {
+        $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        $proc = @proc_open(['/usr/local/sbin/pkg', 'query', '%v', 'os-kiddogate'], $spec, $pipes);
+        if (is_resource($proc)) {
+            fclose($pipes[0]);
+            $out = trim((string)stream_get_contents($pipes[1]));
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($proc);
+            if ($out !== '' && preg_match('/^[0-9][0-9A-Za-z._-]{0,31}$/', $out)) {
+                return $out;
+            }
+        }
+        return '3.3.0';
+    }
+
     /**
-     * Get live Zero-Knowledge E2EE Remote Relay connection status & paired mobile phones.
+     * Get live Zero-Knowledge Remote Relay connection status & paired mobile phones.
      */
     public function relayStatusAction()
     {
@@ -268,6 +285,7 @@ class ServiceController extends ApiMutableServiceControllerBase
         $st = $this->runRelayCli(['--status']);
         $st['enabled'] = ((string)$mdl->general->remote_relay_enabled === '1');
         $st['relay_url'] = trim((string)$mdl->general->remote_relay_url) ?: 'wss://relay.kiddogate.com/v1/router/ws';
+        $st['plugin_version'] = $this->getInstalledPluginVersion();
         return $st;
     }
 
