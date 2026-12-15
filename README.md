@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Parent-Friendly, Router-Level Parental Control for OPNsense (<code>os-kiddogate</code>)</strong><br />
-  Per-Child Profiles • Simple &amp; Advanced Modes • 28 Built-In Apps • Per-Device Screen Time • Suricata L7 IDS &amp; Fail-Open Divert IPS • Randomized-MAC Quarantine • Captive-Portal Block Page
+  Per-Child Profiles • Simple &amp; Advanced Modes • Built-In App Filters • Per-Device Screen Time • Suricata L7 IDS &amp; Fail-Open Divert IPS • Randomized-MAC Quarantine • Kids Request Portal • Native Companion App
 </p>
 
 ---
@@ -18,14 +18,14 @@
 ### Key Features
 - **Simple Mode for Everyday Parenting** — Jargon-free mobile web app (`/kiddogate/`) with 1-tap **🍽️ Dinner 30m**, **Pause** (30m / 1h / Until Resumed), **📚 Homework Focus Mode**, **+30m Bonus**, **1-tap Age Presets** (*Under 10 / 10–13 / 14+*), and a dedicated **⚙️ Settings** tab.
 - **Per-Child & Per-Device Screen Time** — Active `pf` traffic-delta tracking (ignores idle background chatter), separate weekday & weekend limits, **Per-App Daily Time Limits** (e.g., `YouTube 45m`, `Roblox 60m`), and interactive **Today / 7-Day Per-Device Breakdown** charts.
-- **28 Built-In Apps & Granular Content Filtering** — Dedicated app rules (YouTube, TikTok, Roblox, Fortnite, Minecraft, Instagram, Snapchat, Discord, Character.AI, ChatGPT, Netflix, Disney+, Twitch, Nintendo, PlayStation, Xbox, and more) engineered to avoid shared-CDN collateral damage, plus **AI Chatbots**, **Adult**, **Gambling**, **Dating**, **VPN**, and **Piracy** categories.
+- **Built-In App Filters & Granular Content Filtering** — Dedicated app rules (YouTube, TikTok, Roblox, Fortnite, Minecraft, Instagram, Snapchat, Discord, Character.AI, ChatGPT, Netflix, Disney+, Twitch, Nintendo, PlayStation, Xbox, and more — continuously expanded with updates) engineered to avoid shared-CDN collateral damage, plus **AI Chatbots**, **Adult**, **Gambling**, **Dating**, **VPN**, and **Piracy** categories.
 - **Multi-Layer Enforcement (DNS + `pf` + Suricata L7 IDS/IPS)**
   - Isolated per-profile **Unbound DNS Views** (`kg_view_1..12`), SafeSearch, YouTube Restricted Mode, and community blocklist feeds.
   - Isolated per-profile `pf` tables (`kg_src_1..12` → `kg_dst_1..12`) with BGP ASN prefix caching, QUIC/DoH/DoT/IPv6/iCloud Private Relay bypass blocking, and instant state termination.
   - **Suricata Layer-7 Engine**: Inspects TLS/QUIC SNI, **JA3/JA4** fingerprints, native WireGuard/OpenVPN/BitTorrent `flow.app_proto`, per-app `MB`/`GB` bandwidth, and **Behavioral Flow Logging** (Gaming/Video started, High Upload, LAN Scan). Supports both **IDS (Passive + `pf`)** and **zero-config, fail-open Divert (IPS)** (`kiddogate_divert/rules` on port `8000`) while always keeping DNS + `pf` active as fallback.
 - **Smart Zero-MITM Domain Classifier** — Automatically detects and blocks/flags brand-new unlisted web proxies, unblocked-game mirrors, explicit sites, gambling, and AI companions with 1-tap **Block / Allow** review in Activity — zero CA certs, zero broken apps.
 - **Randomized-MAC Tracking & 4-Mode Quarantine** — Multi-signal MAC rotation matching (DHCP, mDNS, SSDP, DHCP Option 55, TLS JA3/JA4) plus opt-in **New & Rotated Device Quarantine** (*Block Internet with Router Anti-Lockout*, *Safe Guest Filter*, *Alert Only*, or *Apply Child Profile*) with automatic baseline trust of existing home devices.
-- **Captive-Portal Block Page & Child Access Requests** — Local LAN block page (`http://kiddogate.lan:8088`) triggering native iOS/Android/Windows pop-ups during Pause/Bedtime/Quota Limit, with a rate-limited **"+15m / +30m / Ask to Resume"** request flow straight to the Parent App.
+- **Kids Request Portal & Child Access Requests** — Local LAN status & request page (`http://ask.kiddogate.lan:8088` or optional HTTPS `:8448`) where kids can tap **+15m**, **+30m**, **Ask to Resume**, or request an app unlock — sending instant push alerts to parent phones.
 - **1-Tap Policy Backup & Restore (JSON)** — Export/import profiles, schedules, app rules, and quotas as portable JSON (automatically excludes Parent PIN & tokens).
 
 ---
@@ -45,19 +45,18 @@ Block Page Portal (:8088 LAN)      ──┘              │
 
 ---
 
-## Quick Installation on OPNsense
+## Quick Installation on OPNsense (Signed GUI Plugin Repository)
+
+Register the cryptographically signed KiddoGate package repository once (via SSH or router console):
 
 ```sh
-git clone https://github.com/kiddogate/kiddogate-opnsense.git /root/os-kiddogate
-cd /root/os-kiddogate
-sh ./install-on-opnsense.sh
-sh ./build-gui-plugin-repo.sh
+fetch -o - https://pkg.kiddogate.com/opnsense.sh | sh
 ```
 
-After installation:
-1. Open OPNsense WebGUI → **Services → KiddoGate → Dashboard & Quick Controls**.
-2. Click **Companion Mobile App (QR / Link)** to open `https://<router-ip>/kiddogate/` on your phone.
-3. On iPhone, tap **⚙️ Settings → 📲 Install iPhone Home Screen App (With Logo)** for a full-screen Home Screen icon.
+Then install directly from the OPNsense WebGUI:
+1. Open **System → Firmware → Plugins**, click **Check for updates**, search for **`os-kiddogate`**, and click **`+`** to install.
+2. Open **Services → KiddoGate** to enable parental control, create child profiles, and pair your phone.
+3. Follow the complete [Post-Install Setup Guide & Configuration Reference](https://kiddogate.com/docs.html) (Unbound DNS Reporting, Community Blocklists, optional Suricata L7, and optional kid's device tweaks).
 
 ---
 
@@ -81,9 +80,10 @@ sh ./scripts/run-diagnostics.sh
 ---
 
 ## KiddoGate Ecosystem
-- **Website:** [kiddogate.com](https://kiddogate.com) • **Support:** `support@kiddogate.com`
-- **Also Available For:** [`kiddogate-pfsense`](https://github.com/kiddogate/kiddogate-pfsense) (pfSense CE 2.7.2+/2.8+ with full API & WebApp parity)
-- **Native Companion App (Coming Soon):** Zero-config remote management & native push notifications via End-to-End Encrypted (E2EE) relay.
+- **Website & Setup Guide:** [kiddogate.com](https://kiddogate.com) • [Configuration Docs](https://kiddogate.com/docs.html) • **Support:** `support@kiddogate.com`
+- **Native Companion App & Encrypted Remote Relay:** Free on your home network; optional **KiddoGate Pro ($2.99/mo, 14-day free trial)** unlocks 5G/LTE remote access and instant encrypted push notifications for every paired parent phone on your router.
+- **Support the Project:** [ko-fi.com/kiddogate](https://ko-fi.com/kiddogate)
+- **Other Platforms:** Native pfSense CE port is planned for a future release.
 
 ---
 
