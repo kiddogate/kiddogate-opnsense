@@ -960,9 +960,17 @@ class RelayClientThread(threading.Thread):
                         continue
 
                     if frame.get("type") == "rpc" and isinstance(frame.get("envelope"), dict):
-                        resp_env = self.dispatcher.handle_rpc_envelope(frame["envelope"])
+                        env_in = frame["envelope"]
+                        resp_env = self.dispatcher.handle_rpc_envelope(env_in)
                         if resp_env:
                             ws.send_text(json.dumps({"type": "rpc_response", "response": resp_env}))
+                        else:
+                            ws.send_text(json.dumps({
+                                "type": "rpc_error",
+                                "req_id": str(env_in.get("req_id") or ""),
+                                "phone_id": str(env_in.get("phone_id") or ""),
+                                "error": "phone_revoked",
+                            }))
             except Exception as e:
                 _log(f"Relay disconnected: {e} (retrying in {int(backoff)}s)")
                 self._write_status(False, relay_url, str(e))
