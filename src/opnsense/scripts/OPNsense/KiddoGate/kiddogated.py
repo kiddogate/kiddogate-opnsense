@@ -4870,9 +4870,18 @@ def adjust_quota(profile_uuid: str, reset: int, bonus_minutes: int) -> Dict:
         state.setdefault("quota_usage_seconds", {})[profile_uuid] = 0
         state.setdefault("app_quota_usage_seconds", {})[profile_uuid] = {}
         state.setdefault("bonus_minutes", {})[profile_uuid] = 0
+        state.setdefault("temp_bypass_until", {}).pop(profile_uuid, None)
     if bonus_minutes != 0:
         curr_bonus = int(state.setdefault("bonus_minutes", {}).get(profile_uuid, 0))
         state["bonus_minutes"][profile_uuid] = max(0, curr_bonus + bonus_minutes)
+        if bonus_minutes > 0:
+            last_st = str(state.get("last_effective_state", {}).get(profile_uuid, "")).lower()
+            bypass_map = state.setdefault("temp_bypass_until", {})
+            now_ts = time.time()
+            cur_bypass = float(bypass_map.get(profile_uuid, 0) or 0)
+            if last_st in ("bedtime", "paused") or cur_bypass > now_ts:
+                base_ts = cur_bypass if cur_bypass > now_ts else now_ts
+                bypass_map[profile_uuid] = base_ts + (bonus_minutes * 60)
     save_state(state)
     run_sync_cycle(elapsed_sec=0)
     return {
