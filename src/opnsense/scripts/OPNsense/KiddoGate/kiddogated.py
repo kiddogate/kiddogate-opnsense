@@ -2545,6 +2545,7 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
         # Check temporary pause expiration
         paused = prof["paused"] == "1"
         paused_until_str = prof["paused_until"]
+        paused_until_ts = 0
         if paused and paused_until_str:
             try:
                 until_dt = datetime.datetime.strptime(paused_until_str, "%Y-%m-%d %H:%M:%S")
@@ -2552,12 +2553,15 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                     paused = False
                     paused_until_str = ""
                     clear_expired_pause_in_xml(uid, "paused", "paused_until")
+                else:
+                    paused_until_ts = int(until_dt.timestamp())
             except ValueError:
                 pass
 
         # Check temporary Homework / Focus Mode expiration
         homework_mode = prof.get("homework_mode", "0") == "1"
         homework_until_str = prof.get("homework_until", "")
+        homework_until_ts = 0
         if homework_mode and homework_until_str:
             try:
                 h_until_dt = datetime.datetime.strptime(homework_until_str, "%Y-%m-%d %H:%M:%S")
@@ -2565,6 +2569,8 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                     homework_mode = False
                     homework_until_str = ""
                     clear_expired_pause_in_xml(uid, "homework_mode", "homework_until")
+                else:
+                    homework_until_ts = int(h_until_dt.timestamp())
             except ValueError:
                 pass
 
@@ -2781,8 +2787,10 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
         bypass_map = state.setdefault("temp_bypass_until", {})
         bypass_ts = float(bypass_map.get(uid, 0) or 0)
         temp_bypass_until_str = ""
+        temp_bypass_until_ts = 0
         if bypass_ts > now_ts:
             temp_bypass_until_str = datetime.datetime.fromtimestamp(bypass_ts).strftime("%H:%M")
+            temp_bypass_until_ts = int(bypass_ts)
         elif uid in bypass_map:
             del bypass_map[uid]
 
@@ -2839,13 +2847,16 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
             "enabled": prof["enabled"],
             "paused": "1" if paused else "0",
             "paused_until": paused_until_str,
+            "paused_until_ts": paused_until_ts,
             "homework_mode": "1" if homework_mode else "0",
             "homework_until": homework_until_str,
+            "homework_until_ts": homework_until_ts,
             "effective_state": effective_state,
             "is_online": profile_is_online,
             "active_schedule": active_block_sched or active_homework_sched or "",
             "active_schedule_end": active_block_sched_end,
             "temp_bypass_until": temp_bypass_until_str,
+            "temp_bypass_until_ts": temp_bypass_until_ts,
             "daily_quota_minutes": effective_quota_min,
             "weekday_quota_minutes": prof["daily_quota_minutes"],
             "weekend_quota_minutes": prof.get("weekend_quota_minutes", 0),
@@ -2878,12 +2889,15 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
             "enabled": "1",
             "paused": "0",
             "paused_until": "",
+            "paused_until_ts": 0,
             "homework_mode": "0",
             "homework_until": "",
+            "homework_until_ts": 0,
             "effective_state": "filtered",
             "active_schedule": "",
             "active_schedule_end": "",
             "temp_bypass_until": "",
+            "temp_bypass_until_ts": 0,
             "daily_quota_minutes": 0,
             "weekday_quota_minutes": 0,
             "weekend_quota_minutes": 0,
