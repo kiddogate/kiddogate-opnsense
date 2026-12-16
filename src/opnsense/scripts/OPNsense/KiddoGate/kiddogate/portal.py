@@ -889,7 +889,8 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
             if path_l in CAPTIVE_PATHS:
                 if ctx.get("is_blocked"):
                     lan_ip = get_primary_lan_ipv4()
-                    redir = f"http://{lan_ip}:{BLOCK_PORTAL_PORT}/blocked?from={urllib.parse.quote(orig_host)}"
+                    safe_host = re.sub(r"[^a-zA-Z0-9.\-:]", "", str(orig_host or ""))[:128]
+                    redir = f"http://{lan_ip}:{BLOCK_PORTAL_PORT}/blocked?from={urllib.parse.quote(safe_host, safe='')}"
                     self.send_response(302)
                     self._send_sec_headers()
                     self.send_header("Location", redir)

@@ -456,6 +456,7 @@ class SimpleWebSocketClient:
         raw = socket.create_connection((host, port), timeout=self.timeout)
         if use_tls:
             ctx = ssl.create_default_context()
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             sock: socket.socket = ctx.wrap_socket(raw, server_hostname=host)
         else:
             sock = raw

@@ -1361,6 +1361,7 @@ def discover_network_devices() -> Dict[str, List[Dict]]:
             try:
                 raw_sock = socket.create_connection((ip_str, tls_port), timeout=0.16)
                 ctx = ssl.create_default_context()
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
                 with ctx.wrap_socket(raw_sock, server_hostname=ip_str) as ssock:

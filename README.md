@@ -88,7 +88,7 @@ sh ./scripts/run-diagnostics.sh
 ---
 
 ## License & Brand Policy
-- **Source Code License:** **PolyForm Noncommercial 1.0.0** ([full license text](https://polyformproject.org/licenses/noncommercial/1.0.0/)). Free for personal, family, home-lab, and non-commercial use. Commercial resale, bundling into paid appliances/MSP plans, or monetized hosting is prohibited without a separate commercial license.
+- **Source Code License:** **PolyForm Noncommercial 1.0.0** ([full license text](https://polyformproject.org/licenses/noncommercial/1.0.0)). Free for personal, family, home-lab, and non-commercial use. Commercial resale, bundling into paid appliances/MSP plans, or monetized hosting is prohibited without a separate commercial license.
 - **Trademark & Logo:** The **KiddoGate™** name, wordmark, and Parent & Child Shield logo are reserved — see [TRADEMARK.md](TRADEMARK.md).
 - **Community Blocklist Attribution:** Optional category feeds are fetched at runtime from public community lists (StevenBlack Hosts & The Block List Project).
 - **Disclaimer:** KiddoGate™ is an independent project and is not affiliated with or endorsed by Deciso B.V. (OPNsense®), Electric Sheep Fencing LLC (pfSense®), or OISF (Suricata®).
