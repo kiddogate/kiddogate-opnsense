@@ -2783,6 +2783,14 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                     "unlocked_until": active_unlocks_display.get(a_id, "")
                 })
 
+        # If the parent explicitly toggled Pause/Resume since the last sync, clear any active temporary bypass timer
+        # so Pausing takes effect immediately and Resuming returns cleanly to Online without a stale countdown.
+        last_paused_map = state.setdefault("last_paused_flag", {})
+        cur_paused_flag = "1" if paused else "0"
+        if uid in last_paused_map and last_paused_map[uid] != cur_paused_flag:
+            state.setdefault("temp_bypass_until", {}).pop(uid, None)
+        last_paused_map[uid] = cur_paused_flag
+
         # Check temporary Parent-Approved Bypass (e.g. +15m / +30m granted from child's Access Request)
         bypass_map = state.setdefault("temp_bypass_until", {})
         bypass_ts = float(bypass_map.get(uid, 0) or 0)
