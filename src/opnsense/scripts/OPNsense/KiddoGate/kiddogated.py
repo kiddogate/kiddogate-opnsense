@@ -3582,7 +3582,16 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
             if divert_ips else ""
         )
         divert_hash = hashlib.sha256(divert_rule_text.encode("utf-8")).hexdigest()
-        if state.get("pf_divert_hash") != divert_hash:
+        # Self-heal if router rebooted or OPNsense filter reload flushed dynamic sub-anchor in RAM
+        divert_needs_reload = state.get("pf_divert_hash") != divert_hash
+        if not divert_needs_reload and divert_rule_text:
+            chk_div = subprocess.run(
+                ["/sbin/pfctl", "-a", "kiddogate_divert/rules", "-sr"],
+                capture_output=True, text=True, check=False
+            )
+            if "divert-to" not in (chk_div.stdout or ""):
+                divert_needs_reload = True
+        if divert_needs_reload:
             if divert_rule_text:
                 div_res = subprocess.run(
                     ["/sbin/pfctl", "-a", "kiddogate_divert/rules", "-f", "-"],
