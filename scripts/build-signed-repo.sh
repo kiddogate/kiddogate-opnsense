@@ -72,7 +72,7 @@ comment: "KiddoGate — Parental Control (Profiles, Schedules, L7 App & DNS Filt
 desc: "KiddoGate Parental Control plugin for OPNsense providing per-child profiles, time schedules, quick pause, daily & per-app screen-time quotas, Unbound DNS SafeSearch/Category filtering, Suricata L7 NGFW app blocking, Kids Request Portal, and encrypted iOS/Android Companion App."
 maintainer: "support@kiddogate.com"
 www: "https://kiddogate.com"
-ABI: "FreeBSD:14:*"
+abi: "FreeBSD:14:*"
 arch: "freebsd:14:*"
 prefix: "/"
 categories: [ "security" ]
@@ -105,19 +105,19 @@ EOF
 # 3. Build signed FreeBSD pkg repos for FreeBSD 14 (OPNsense 24.7–26.1) and FreeBSD 15 (OPNsense 26.7+)
 rm -rf "${OUT_DIR}"
 for FBSD_VER in 14 15; do
-  sed -e "s/^ABI: .*/ABI: \"FreeBSD:${FBSD_VER}:*\"/" \
+  sed -e "s/^abi: .*/abi: \"FreeBSD:${FBSD_VER}:*\"/" \
       -e "s/^arch: .*/arch: \"freebsd:${FBSD_VER}:*\"/" \
       "${STAGEDIR}/+MANIFEST" > "${STAGEDIR}/+MANIFEST.tmp"
   mv -f "${STAGEDIR}/+MANIFEST.tmp" "${STAGEDIR}/+MANIFEST"
 
   mkdir -p "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64" "${OUT_DIR}/FreeBSD:${FBSD_VER}:aarch64"
   echo "[*] Creating architecture-independent package ${PKG_NAME}-${PKG_VERSION}.pkg (FreeBSD:${FBSD_VER}:*)..."
-  pkg create -m "${STAGEDIR}" -r "${STAGEDIR}" -p "${PLIST}" -o "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64"
+  pkg -o "ABI=FreeBSD:${FBSD_VER}:amd64" create -m "${STAGEDIR}" -r "${STAGEDIR}" -p "${PLIST}" -o "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64"
   cp -f "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64/"*.pkg "${OUT_DIR}/FreeBSD:${FBSD_VER}:aarch64/"
 
   echo "[*] Signing pkg repository catalogs for FreeBSD:${FBSD_VER}..."
-  pkg repo "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64" "${PRIV_KEY}"
-  pkg repo "${OUT_DIR}/FreeBSD:${FBSD_VER}:aarch64" "${PRIV_KEY}"
+  pkg -o "ABI=FreeBSD:${FBSD_VER}:amd64" repo "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64" "${PRIV_KEY}"
+  pkg -o "ABI=FreeBSD:${FBSD_VER}:aarch64" repo "${OUT_DIR}/FreeBSD:${FBSD_VER}:aarch64" "${PRIV_KEY}"
 done
 echo "[*] Verifying embedded signature in FreeBSD:15:amd64/packagesite.pkg:"
 tar -tf "${OUT_DIR}/FreeBSD:15:amd64/packagesite.pkg"
