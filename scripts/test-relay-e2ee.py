@@ -123,7 +123,7 @@ class TestRelayE2EE(unittest.TestCase):
         restarted_dispatcher = relay.RelayDispatcher(
             identity_path=self.id_path,
             phones_path=self.phones_path,
-            action_executor=fake_executor,
+            action_executor=lambda act, params: {"result": "ok"},
         )
         self.assertIsNone(restarted_dispatcher.handle_rpc_envelope(env))
 
