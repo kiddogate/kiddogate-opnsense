@@ -1204,6 +1204,12 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         allowDomainFromMob(allowBtn.dataset.profile || '', allowBtn.dataset.domain || '');
         return;
       }
+      const blockBtn = ev.target.closest('.js-mob-block-domain');
+      if (blockBtn) {
+        ev.preventDefault();
+        blockDomainFromMob(blockBtn.dataset.profile || '', blockBtn.dataset.domain || '');
+        return;
+      }
       const relinkBtn = ev.target.closest('.js-mob-relink-dev');
       if (relinkBtn) {
         ev.preventDefault();
@@ -3039,8 +3045,6 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
           suspCard.classList.remove('hidden');
           suspEl.innerHTML = suspList.slice(0, 15).map(s => {
             const isBlocked = s.action === 'auto_blocked';
-            const pArg = esc(s.profile).replace(/'/g, "\\'");
-            const dArg = esc(s.domain).replace(/'/g, "\\'");
             return `
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--border);">
                 <div style="min-width:0;">
@@ -3048,8 +3052,8 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
                   <div style="font-size:0.72rem; color:var(--muted); margin-top:2px;">👤 ${esc(s.profile)} • ${esc(s.device || '')} • ${esc(s.category)} • ${esc(s.timestamp || '')}</div>
                 </div>
                 <div style="display:flex; gap:5px; flex-shrink:0;">
-                  ${!isBlocked ? `<button type="button" class="btn btn-sm btn-danger" style="padding:4px 8px; font-size:0.72rem;" onclick="blockDomainFromMob('${pArg}', '${dArg}')">🚫 Block</button>` : ''}
-                  <button type="button" class="btn btn-sm btn-ghost" style="padding:4px 8px; font-size:0.72rem;" onclick="allowDomainFromMob('${pArg}', '${dArg}')">✓ Allow</button>
+                  ${!isBlocked ? `<button type="button" class="btn btn-sm btn-danger js-mob-block-domain" style="padding:4px 8px; font-size:0.72rem;" data-profile="${esc(s.profile)}" data-domain="${esc(s.domain)}">🚫 Block</button>` : ''}
+                  <button type="button" class="btn btn-sm btn-ghost js-mob-allow-domain" style="padding:4px 8px; font-size:0.72rem;" data-profile="${esc(s.profile)}" data-domain="${esc(s.domain)}">✓ Allow</button>
                 </div>
               </div>
             `;

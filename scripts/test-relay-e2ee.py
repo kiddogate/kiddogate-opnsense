@@ -118,8 +118,14 @@ class TestRelayE2EE(unittest.TestCase):
         self.assertEqual(resp_plain["result"], "ok")
         self.assertEqual(resp_plain["echo_action"], "pause")
 
-        # Replay of exact same req_id MUST be rejected
+        # Replay of exact same req_id MUST be rejected (even after simulated daemon restart!)
         self.assertIsNone(dispatcher.handle_rpc_envelope(env))
+        restarted_dispatcher = relay.RelayDispatcher(
+            identity_path=self.ident_path,
+            phones_path=self.phones_path,
+            action_executor=fake_executor,
+        )
+        self.assertIsNone(restarted_dispatcher.handle_rpc_envelope(env))
 
         # Revoked phone MUST be rejected
         self.assertTrue(relay.revoke_paired_phone(phone["phone_id"], self.phones_path, self.lock_path))
@@ -134,6 +140,23 @@ class TestRelayE2EE(unittest.TestCase):
             my_sign_priv_b64=phone["sign_priv"],
         )
         self.assertIsNone(dispatcher.handle_rpc_envelope(env2))
+
+    def test_suspicious_domain_rejects_xss_hostnames(self):
+        from kiddogate.catalog import classify_suspicious_domain
+
+        # Malicious Host/SNI payloads MUST be rejected by strict DNS hostname validation
+        for bad in (
+            "x');alert(1);//-webproxy.com",
+            "evil.com'><script>alert(1)</script>",
+            "webproxy.com\r\nSet-Cookie: a=b",
+            "bad host.webproxy.com",
+            "-leadingdash-webproxy.com",
+        ):
+            self.assertEqual(classify_suspicious_domain(bad), ("", "", ""), f"Should reject {bad!r}")
+
+        # Valid proxy domain MUST still classify
+        cat, lbl, sev = classify_suspicious_domain("fast-webproxy.example.com")
+        self.assertTrue(bool(cat), "Expected valid webproxy domain to classify")
 
 
 if __name__ == "__main__":

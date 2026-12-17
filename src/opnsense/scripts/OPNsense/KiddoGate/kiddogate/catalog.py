@@ -560,6 +560,11 @@ _SUSPICIOUS_DOMAIN_RULES = (
 )
 
 
+_VALID_DNS_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?)+$"
+)
+
+
 def classify_suspicious_domain(domain: str) -> tuple:
     """
     Fast, zero-MITM heuristic classifier for brand-new or unlisted bypass, proxy, adult,
@@ -567,7 +572,7 @@ def classify_suspicious_domain(domain: str) -> tuple:
     Returns (category_id, human_label, severity) or ("", "", "") if benign/unknown.
     """
     dom = (domain or "").lower().strip().rstrip(".")
-    if not dom or "." not in dom or len(dom) > 253:
+    if not dom or len(dom) > 253 or not _VALID_DNS_HOST_RE.match(dom):
         return "", "", ""
     for safe_p in _HEURISTIC_SAFE_PARENTS:
         if dom == safe_p or dom.endswith("." + safe_p):

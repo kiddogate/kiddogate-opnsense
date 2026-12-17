@@ -125,8 +125,17 @@ def _atomic_write_json(path: str, data: Any, mode: int = 0o600) -> None:
     parent = os.path.dirname(path) or "/var/db"
     os.makedirs(parent, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    # Create temp file with restrictive permissions atomically at open() time (never 0644 under umask 022)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise
     os.chmod(tmp, mode)
     os.replace(tmp, path)
 
@@ -302,7 +311,7 @@ def create_pairing_session(
 ) -> Dict[str, Any]:
     """Generate a single-use 90-second QR code payload for pairing a parent phone on LAN."""
     ident = load_or_create_identity(identity_path)
-    nonce = secrets.token_hex(16)
+    nonce = secrets.token_hex(32)
     now = int(time.time())
     expires_at = now + PAIRING_TTL_SEC
     fp = hashlib.sha256(_b64d(ident["sign_pub_b64"])).hexdigest()[:16]
@@ -613,8 +622,17 @@ class RelayDispatcher:
     ):
         self.identity_path = identity_path
         self.phones_path = phones_path
+        self.replay_path = os.path.join(
+            os.path.dirname(identity_path) or "/var/db", "kiddogate_replay_cache.json"
+        )
         self.action_executor = action_executor or execute_local_api_action
-        self._seen_req_ids: Dict[str, float] = {}
+        loaded_replay = _read_json(self.replay_path, {})
+        now_init = time.time()
+        self._seen_req_ids: Dict[str, float] = {
+            str(k): float(v)
+            for k, v in (loaded_replay.items() if isinstance(loaded_replay, dict) else [])
+            if isinstance(v, (int, float)) and now_init - float(v) <= 120
+        }
 
     def _check_and_record_replay(self, req_id: str) -> bool:
         now = time.time()
@@ -625,6 +643,10 @@ class RelayDispatcher:
         if req_id in self._seen_req_ids:
             return False
         self._seen_req_ids[req_id] = now
+        try:
+            _atomic_write_json(self.replay_path, self._seen_req_ids, mode=0o600)
+        except Exception:
+            pass
         return True
 
     def handle_rpc_envelope(self, envelope: Dict[str, Any]) -> Optional[Dict[str, Any]]:

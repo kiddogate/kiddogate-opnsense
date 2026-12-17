@@ -259,24 +259,12 @@ if ($action === 'auth') {
         exit;
     }
     $nowTs = time();
-    $globalWait = pcWithLockedJson($rlGlobalFile, ['fails' => 0, 'window_start' => $nowTs, 'lock_until' => 0], function (&$g) use ($nowTs) {
-        if ($nowTs - (int)$g['window_start'] > 600 && (int)$g['lock_until'] <= $nowTs) {
-            $g = ['fails' => 0, 'window_start' => $nowTs, 'lock_until' => 0];
-        }
-        return ((int)$g['lock_until'] > $nowTs) ? ((int)$g['lock_until'] - $nowTs) : 0;
-    });
-    if ($globalWait > 0) {
-        http_response_code(429);
-        echo json_encode(['result' => 'rate_limited', 'message' => "Sign-in temporarily locked due to repeated failed attempts. Try again in {$globalWait}s."]);
-        exit;
-    }
-
     $ipWait = pcWithLockedJson($rlFile, ['fails' => 0, 'total_fails' => 0, 'lock_until' => 0], function (&$r) use ($nowTs) {
         return ((int)$r['lock_until'] > $nowTs) ? ((int)$r['lock_until'] - $nowTs) : 0;
     });
     if ($ipWait > 0) {
         http_response_code(429);
-        echo json_encode(['result' => 'rate_limited', 'message' => "Too many failed attempts. Try again in {$ipWait}s."]);
+        echo json_encode(['result' => 'rate_limited', 'message' => "Too many failed attempts from this device. Try again in {$ipWait}s."]);
         exit;
     }
 
@@ -297,26 +285,30 @@ if ($action === 'auth') {
         $r['fails'] = (int)$r['fails'] + 1;
         $r['total_fails'] = (int)$r['total_fails'] + 1;
         if ($r['fails'] >= 5) {
-            $lockDur = ((int)$r['total_fails'] >= 10) ? 300 : 60;
+            $lockDur = ((int)$r['total_fails'] >= 15) ? 900 : (((int)$r['total_fails'] >= 10) ? 300 : 60);
             $r['lock_until'] = $nowTs + $lockDur;
             $r['fails'] = 0;
         }
         return null;
     });
 
-    $triggeredGlobal = pcWithLockedJson($rlGlobalFile, ['fails' => 0, 'window_start' => $nowTs, 'lock_until' => 0], function (&$g) use ($nowTs) {
+    // Track global failure velocity for security alerting WITHOUT locking out legitimate parent IPs (prevents LAN DoS)
+    $triggeredGlobalAlert = pcWithLockedJson($rlGlobalFile, ['fails' => 0, 'window_start' => $nowTs], function (&$g) use ($nowTs) {
+        if ($nowTs - (int)$g['window_start'] > 600) {
+            $g = ['fails' => 0, 'window_start' => $nowTs];
+        }
         $g['fails'] = (int)$g['fails'] + 1;
         if ($g['fails'] >= 15) {
-            $g['lock_until'] = $nowTs + 300;
             $g['fails'] = 0;
+            $g['window_start'] = $nowTs;
             return true;
         }
         return false;
     });
     pcLogSecurityAlert(
         $remoteIpRaw,
-        $triggeredGlobal
-            ? 'Global 5-minute sign-in lockout triggered after 15 failed passcode attempts'
+        $triggeredGlobalAlert
+            ? 'High-velocity failed passcode attempts detected across LAN (15+ in 10 min)'
             : 'Invalid Parent Passcode or Pairing Token attempt'
     );
 
@@ -928,9 +920,10 @@ switch ($action) {
         }
         if (!empty($jsonBody['mobile_pin'])) {
             $newPin = trim((string)$jsonBody['mobile_pin']);
-            if (strlen($newPin) < 6 || $newPin === '1234') {
+            $weakPins = ['1234', '123456', '654321', '000000', '111111', '12345678', 'password', 'qwerty', 'admin123', 'kiddogate'];
+            if (strlen($newPin) < 6 || in_array(strtolower($newPin), $weakPins, true)) {
                 http_response_code(400);
-                echo json_encode(['result' => 'failed', 'message' => 'Passcode must be at least 6 characters.']);
+                echo json_encode(['result' => 'failed', 'message' => 'Passcode must be at least 6 characters and not a common weak password.']);
                 exit;
             }
             $mdl->general->mobile_pin = $newPin;
