@@ -520,6 +520,9 @@ class SimpleWebSocketClient:
         if not hmac.compare_digest(resp_headers.get("sec-websocket-accept", ""), expected_accept):
             sock.close()
             raise ConnectionError("Invalid Sec-WebSocket-Accept header")
+        if resp_headers.get("upgrade", "").lower() != "websocket" or "upgrade" not in resp_headers.get("connection", "").lower():
+            sock.close()
+            raise ConnectionError("Invalid WebSocket Upgrade/Connection headers")
 
         self.sock = sock
 
@@ -636,27 +639,29 @@ class RelayDispatcher:
         self.action_executor = action_executor or execute_local_api_action
         loaded_replay = _read_json(self.replay_path, {})
         now_init = time.time()
-        self._seen_req_ids: Dict[str, float] = {
-            str(k): float(v)
+        valid_pairs = [
+            (str(k), float(v))
             for k, v in (loaded_replay.items() if isinstance(loaded_replay, dict) else [])
             if isinstance(v, (int, float)) and now_init - float(v) <= 120
-        }
+        ]
+        # Bound startup load to newest 2,000 entries
+        valid_pairs.sort(key=lambda kv: kv[1], reverse=True)
+        self._seen_req_ids: Dict[str, float] = dict(valid_pairs[:2000])
 
     def _check_and_record_replay(self, phone_id: str, req_id: str) -> bool:
         if not req_id or len(req_id) > 64:
             return False
         key = f"{phone_id}:{req_id}"
         now = time.time()
-        # Prune old entries (> 120s) and bound max cache size to prevent memory growth
+        # Prune expired entries (> 120s); NEVER evict unexpired entries (fail closed if saturated)
         expired = [k for k, t in self._seen_req_ids.items() if now - t > 120]
         for k in expired:
             del self._seen_req_ids[k]
         if key in self._seen_req_ids:
             return False
         if len(self._seen_req_ids) >= 2000:
-            oldest = sorted(self._seen_req_ids.items(), key=lambda kv: kv[1])[:500]
-            for k, _ in oldest:
-                self._seen_req_ids.pop(k, None)
+            _log("Replay cache saturated (2000 unexpired entries); failing closed")
+            return False
         self._seen_req_ids[key] = now
         try:
             _atomic_write_json(self.replay_path, self._seen_req_ids, mode=0o600)

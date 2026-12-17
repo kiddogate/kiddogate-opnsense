@@ -164,6 +164,19 @@ class TestRelayE2EE(unittest.TestCase):
         cat, lbl, sev = classify_suspicious_domain("fast-webproxy.example.com")
         self.assertTrue(bool(cat), "Expected valid webproxy domain to classify")
 
+    def test_replay_cache_fails_closed_at_capacity_without_evicting(self):
+        dispatcher = relay.RelayDispatcher(
+            identity_path=self.id_path,
+            phones_path=self.phones_path,
+            action_executor=lambda act, params: {"result": "ok"},
+        )
+        now = time.time()
+        dispatcher._seen_req_ids = {f"p1:req_{i}": now for i in range(2000)}
+        # At capacity with unexpired entries, new request MUST fail closed and original entry MUST remain
+        self.assertFalse(dispatcher._check_and_record_replay("p1", "req_overflow"))
+        self.assertIn("p1:req_0", dispatcher._seen_req_ids)
+        self.assertFalse(dispatcher._check_and_record_replay("p1", "req_0"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
