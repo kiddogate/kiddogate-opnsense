@@ -647,6 +647,7 @@ class RelayDispatcher:
         # Bound startup load to newest 2,000 entries
         valid_pairs.sort(key=lambda kv: kv[1], reverse=True)
         self._seen_req_ids: Dict[str, float] = dict(valid_pairs[:2000])
+        self.last_error: str = ""
 
     def _check_and_record_replay(self, phone_id: str, req_id: str) -> bool:
         if not req_id or len(req_id) > 64:
@@ -673,17 +674,21 @@ class RelayDispatcher:
         return True
 
     def handle_rpc_envelope(self, envelope: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        self.last_error = ""
         if not isinstance(envelope, dict):
+            self.last_error = "request_rejected"
             return None
         ident = load_or_create_identity(self.identity_path)
         phone_id = str(envelope.get("phone_id") or "")
         req_id = str(envelope.get("req_id") or "")
         if not req_id or len(req_id) > 64:
+            self.last_error = "request_rejected"
             return None
         phones = _read_json(self.phones_path, {})
         phone = phones.get(phone_id) if isinstance(phones, dict) else None
         if not isinstance(phone, dict):
             _log(f"Rejected RPC from unknown/revoked phone_id={phone_id}")
+            self.last_error = "phone_revoked"
             return None
 
         # Verify Ed25519 signature & decrypt BEFORE recording req_id (prevents replay-cache poisoning!)
@@ -697,10 +702,12 @@ class RelayDispatcher:
             )
         except Exception as e:
             _log(f"E2EE verification failed for phone_id={phone_id}: {e}")
+            self.last_error = "request_rejected"
             return None
 
         if not self._check_and_record_replay(phone_id, req_id):
             _log(f"Rejected replayed req_id={req_id}")
+            self.last_error = "request_rejected"
             return None
 
         # Update last_seen timestamp (throttled to once per 60s to avoid excess disk writes)
@@ -1019,7 +1026,7 @@ class RelayClientThread(threading.Thread):
                                 "type": "rpc_error",
                                 "req_id": str(env_in.get("req_id") or ""),
                                 "phone_id": str(env_in.get("phone_id") or ""),
-                                "error": "phone_revoked",
+                                "error": self.dispatcher.last_error or "request_rejected",
                             }))
             except Exception as e:
                 _log(f"Relay disconnected: {e} (retrying in {int(backoff)}s)")

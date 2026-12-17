@@ -177,6 +177,46 @@ class TestRelayE2EE(unittest.TestCase):
         self.assertIn("p1:req_0", dispatcher._seen_req_ids)
         self.assertFalse(dispatcher._check_and_record_replay("p1", "req_0"))
 
+    def test_transient_rejection_does_not_report_phone_revoked(self):
+        # Pair a phone, then send a stale/invalid envelope -> MUST report request_rejected, NOT phone_revoked
+        qr = relay.create_pairing_session(
+            lan_url="https://192.168.1.1/kiddogate/api.php",
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+        )
+        phone = self._make_phone_keys()
+        paired = relay.complete_pairing(
+            pairing_nonce=qr["pairing_nonce"],
+            phone_id=phone["phone_id"],
+            label="Parent iPhone",
+            phone_sign_pub=phone["sign_pub"],
+            phone_box_pub=phone["box_pub"],
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+            phones_path=self.phones_path,
+        )
+        self.assertEqual(paired["result"], "ok")
+
+        dispatcher = relay.RelayDispatcher(
+            identity_path=self.id_path,
+            phones_path=self.phones_path,
+            action_executor=lambda act, params: {"result": "ok"},
+        )
+
+        # Transient error (bad/stale envelope from a still-paired phone) -> request_rejected
+        bad_env = {
+            "v": 1, "kind": "req", "router_id": qr["router_id"],
+            "phone_id": phone["phone_id"], "req_id": "stale-req-1", "ts": 1000,
+            "nonce": "AAAA", "ct": "AAAA", "sig": "AAAA",
+        }
+        self.assertIsNone(dispatcher.handle_rpc_envelope(bad_env))
+        self.assertEqual(dispatcher.last_error, "request_rejected")
+
+        # Genuinely unknown/revoked phone -> phone_revoked
+        revoked_env = dict(bad_env, phone_id="phone-deleted-99", req_id="revoked-req-1")
+        self.assertIsNone(dispatcher.handle_rpc_envelope(revoked_env))
+        self.assertEqual(dispatcher.last_error, "phone_revoked")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

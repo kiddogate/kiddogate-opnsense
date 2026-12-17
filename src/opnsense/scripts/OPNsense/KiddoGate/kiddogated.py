@@ -2501,8 +2501,8 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
         else:
             mode_desc = "unassigned (not blocked)"
 
-        # Push 1 instant alert per newly seen unknown MAC (1h cooldown), whether Quarantine is ON or OFF
-        if now_q_ts - float(q_notified.get(a_mac, 0)) > 3600:
+        # Push 1 instant alert per newly seen unknown MAC (24h cooldown), whether Quarantine is ON or OFF
+        if now_q_ts - float(q_notified.get(a_mac, 0)) > 86400:
             q_notified[a_mac] = int(now_q_ts)
             is_alert_only = (not quarantine_enabled) or (q_prof_uid == "__alert_only__")
             append_activity_event(
