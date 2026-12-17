@@ -1211,7 +1211,7 @@ switch ($action) {
         $mdl->general->remote_relay_enabled = $en;
         if (!empty($jsonBody['relay_url'])) {
             $u = trim((string)$jsonBody['relay_url']);
-            if (preg_match('#^wss?://[a-z0-9._:-]+(/.*)?$#i', $u)) {
+            if (preg_match('#^wss://[a-z0-9._:-]+(/.*)?$#i', $u)) {
                 $mdl->general->remote_relay_url = $u;
             }
         }

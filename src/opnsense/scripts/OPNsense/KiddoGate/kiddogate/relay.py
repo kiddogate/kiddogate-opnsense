@@ -8,7 +8,7 @@ ChaCha20-Poly1305).
 
 Security guarantees:
 - Remote Access is OFF by default (only connects when `remote_relay_enabled == "1"`).
-- Zero open inbound WAN ports (outbound TLS 1.3 WebSocket to relay.kiddogate.com).
+- Zero open inbound WAN ports (outbound TLS 1.2+ / TLS 1.3 WebSocket to relay.kiddogate.com).
 - End-to-End Encrypted: the cloud relay NEVER sees plaintext API requests or responses.
 - Anti-replay: +/- 45s timestamp window + seen req_id cache + Ed25519 signature check.
 - Least privilege: executes ONLY allowlisted KiddoGate app actions via local CLI bridge.
@@ -18,6 +18,7 @@ import argparse
 import base64
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -455,20 +456,20 @@ class SimpleWebSocketClient:
 
     def connect(self) -> None:
         parsed = urllib.parse.urlparse(self.url)
-        use_tls = parsed.scheme == "wss"
+        if parsed.scheme != "wss":
+            raise ValueError("Relay URL must use wss:// (encrypted TLS transport required)")
         host = parsed.hostname or ""
-        port = parsed.port or (443 if use_tls else 80)
+        if not host:
+            raise ValueError("Relay URL missing hostname")
+        port = parsed.port or 443
         path = parsed.path or "/"
         if parsed.query:
             path += "?" + parsed.query
 
         raw = socket.create_connection((host, port), timeout=self.timeout)
-        if use_tls:
-            ctx = ssl.create_default_context()
-            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-            sock: socket.socket = ctx.wrap_socket(raw, server_hostname=host)
-        else:
-            sock = raw
+        ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        sock: socket.socket = ctx.wrap_socket(raw, server_hostname=host)
         sock.settimeout(self.timeout)
 
         ws_key = _b64e(os.urandom(16))
@@ -499,17 +500,24 @@ class SimpleWebSocketClient:
                 raise ConnectionError("Handshake header too large")
 
         header_part = buf.split(b"\r\n\r\n", 1)[0].decode("latin-1")
-        status_line = header_part.splitlines()[0] if header_part else ""
-        if "101" not in status_line:
+        header_lines = header_part.splitlines()
+        status_line = header_lines[0] if header_lines else ""
+        if not status_line.startswith("HTTP/1.1 101"):
             sock.close()
             raise ConnectionError(f"WebSocket upgrade rejected: {status_line}")
+
+        resp_headers: Dict[str, str] = {}
+        for line in header_lines[1:]:
+            if ":" in line:
+                hk, hv = line.split(":", 1)
+                resp_headers[hk.strip().lower()] = hv.strip()
 
         expected_accept = _b64e(
             hashlib.sha1(
                 (ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
             ).digest()
         )
-        if expected_accept not in header_part:
+        if not hmac.compare_digest(resp_headers.get("sec-websocket-accept", ""), expected_accept):
             sock.close()
             raise ConnectionError("Invalid Sec-WebSocket-Accept header")
 
@@ -634,15 +642,22 @@ class RelayDispatcher:
             if isinstance(v, (int, float)) and now_init - float(v) <= 120
         }
 
-    def _check_and_record_replay(self, req_id: str) -> bool:
+    def _check_and_record_replay(self, phone_id: str, req_id: str) -> bool:
+        if not req_id or len(req_id) > 96:
+            return False
+        key = f"{phone_id}:{req_id}"
         now = time.time()
-        # Prune old entries (> 120s)
+        # Prune old entries (> 120s) and bound max cache size to prevent memory growth
         expired = [k for k, t in self._seen_req_ids.items() if now - t > 120]
         for k in expired:
             del self._seen_req_ids[k]
-        if req_id in self._seen_req_ids:
+        if key in self._seen_req_ids:
             return False
-        self._seen_req_ids[req_id] = now
+        if len(self._seen_req_ids) >= 2000:
+            oldest = sorted(self._seen_req_ids.items(), key=lambda kv: kv[1])[:500]
+            for k, _ in oldest:
+                self._seen_req_ids.pop(k, None)
+        self._seen_req_ids[key] = now
         try:
             _atomic_write_json(self.replay_path, self._seen_req_ids, mode=0o600)
         except Exception:
@@ -653,16 +668,15 @@ class RelayDispatcher:
         ident = load_or_create_identity(self.identity_path)
         phone_id = str(envelope.get("phone_id") or "")
         req_id = str(envelope.get("req_id") or "")
+        if not req_id or len(req_id) > 96:
+            return None
         phones = _read_json(self.phones_path, {})
         phone = phones.get(phone_id) if isinstance(phones, dict) else None
         if not isinstance(phone, dict):
             _log(f"Rejected RPC from unknown/revoked phone_id={phone_id}")
             return None
 
-        if not self._check_and_record_replay(req_id):
-            _log(f"Rejected replayed req_id={req_id}")
-            return None
-
+        # Verify Ed25519 signature & decrypt BEFORE recording req_id (prevents replay-cache poisoning!)
         try:
             req_payload = decrypt_envelope(
                 kind="req",
@@ -673,6 +687,10 @@ class RelayDispatcher:
             )
         except Exception as e:
             _log(f"E2EE verification failed for phone_id={phone_id}: {e}")
+            return None
+
+        if not self._check_and_record_replay(phone_id, req_id):
+            _log(f"Rejected replayed req_id={req_id}")
             return None
 
         # Update last_seen timestamp (throttled to once per 60s to avoid excess disk writes)
@@ -769,12 +787,9 @@ class RelayDispatcher:
 
 def _ws_to_push_http_url(ws_url: str) -> str:
     clean = (ws_url or DEFAULT_RELAY_URL).strip()
-    if clean.startswith("wss://"):
-        base = "https://" + clean[6:]
-    elif clean.startswith("ws://"):
-        base = "http://" + clean[5:]
-    else:
-        base = clean
+    if not clean.startswith("wss://"):
+        raise ValueError("Push relay URL must use wss:// (HTTPS transport required)")
+    base = "https://" + clean[6:]
     if base.endswith("/v1/router/ws"):
         base = base[: -len("/v1/router/ws")]
     return base.rstrip("/") + "/v1/push"
@@ -980,6 +995,8 @@ class RelayClientThread(threading.Thread):
                     try:
                         frame = json.loads(msg)
                     except Exception:
+                        continue
+                    if not isinstance(frame, dict):
                         continue
 
                     if frame.get("type") == "rpc" and isinstance(frame.get("envelope"), dict):
