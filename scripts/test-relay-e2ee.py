@@ -194,6 +194,7 @@ class TestRelayE2EE(unittest.TestCase):
             identity_path=self.id_path,
             session_path=self.sess_path,
             phones_path=self.phones_path,
+            lock_path=self.lock_path,
         )
         self.assertEqual(paired["result"], "ok")
 
