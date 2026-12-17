@@ -83,7 +83,7 @@ scripts: {
 mkdir -p /var/unbound/etc
 rm -f /usr/local/etc/unbound.opnsense.d/kiddogate_dns.conf
 service configd restart >/dev/null 2>&1 || true
-rm -rf /tmp/opnsense_menu_cache.xml /tmp/opnsense_acl_cache.json /tmp/opnsense_mvc_cache/* /var/cache/opnsense/templates/*
+rm -rf /tmp/opnsense_menu_cache.xml /tmp/opnsense_acl_cache.json /var/cache/opnsense/templates/OPNsense/KiddoGate
 /usr/local/sbin/configctl template reload OPNsense/KiddoGate >/dev/null 2>&1 || true
 /usr/local/etc/rc.configure_plugins >/dev/null 2>&1 || true
 /usr/local/sbin/configctl filter reload >/dev/null 2>&1 || true
@@ -95,7 +95,7 @@ EOD
 /usr/local/sbin/configctl kiddogate stop >/dev/null 2>&1 || true
 rm -f /var/unbound/etc/kiddogate_dns.conf /usr/local/etc/unbound.opnsense.d/kiddogate_dns.conf
 service configd restart >/dev/null 2>&1 || true
-rm -rf /tmp/opnsense_menu_cache.xml /tmp/opnsense_acl_cache.json /tmp/opnsense_mvc_cache/* /var/cache/opnsense/templates/*
+rm -rf /tmp/opnsense_menu_cache.xml /tmp/opnsense_acl_cache.json /var/cache/opnsense/templates/OPNsense/KiddoGate
 /usr/local/etc/rc.configure_plugins >/dev/null 2>&1 || true
 /usr/local/sbin/configctl filter reload >/dev/null 2>&1 || true
 EOD
