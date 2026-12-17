@@ -70,8 +70,16 @@ if ($needsSave) {
     Config::getInstance()->save();
 }
 
-// Parse JSON body if POST (or stdin if invoked by E2EE relay CLI bridge)
-$rawBody = $isRelayBridge ? stream_get_contents(STDIN) : file_get_contents('php://input');
+// Parse JSON body if POST (or stdin if invoked by E2EE relay CLI bridge) with 256 KB size cap
+$maxBodyBytes = 262144;
+$rawBody = $isRelayBridge
+    ? stream_get_contents(STDIN, $maxBodyBytes + 1)
+    : file_get_contents('php://input', false, null, 0, $maxBodyBytes + 1);
+if (is_string($rawBody) && strlen($rawBody) > $maxBodyBytes) {
+    http_response_code(413);
+    echo json_encode(['result' => 'payload_too_large', 'message' => 'Request body exceeds 256 KB limit.']);
+    exit;
+}
 $jsonBody = json_decode((string)$rawBody, true);
 if (!is_array($jsonBody)) {
     $jsonBody = [];
