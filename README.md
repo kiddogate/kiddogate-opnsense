@@ -13,7 +13,7 @@
 
 ## Overview
 
-**KiddoGate™** (`os-kiddogate`) is a lightweight (~60 MB RAM), 100% local OPNsense plugin that brings modern, family-friendly parental controls directly to your home router — with **no cloud telemetry**, **no VLANs required**, and **no software to install on kids' devices** (works on iPhones, Androids, Windows/Mac laptops, Nintendo Switch, Fire TV, Xbox, and PlayStation).
+**KiddoGate™** (`os-kiddogate`) is a lightweight (~40–60 MB RAM), 100% local OPNsense plugin that brings modern, family-friendly parental controls directly to your home router — with **no cloud telemetry**, **no VLANs required**, and **no software to install on kids' devices** (works on iPhones, Androids, Windows/Mac laptops, Nintendo Switch, Fire TV, Xbox, and PlayStation).
 
 ### Key Features
 - **Simple Mode for Everyday Parenting** — Jargon-free mobile web app (`/kiddogate/`) and native companion app with 1-tap **🍽️ Dinner 30m**, **Pause** (30m / 1h / Until Resumed), **📚 Homework Focus Mode**, **⏱️ +Time** (+15m / +30m / +1h / Reset with live timezone-proof countdown badges), **multi-parent live sync**, **1-tap Age Presets** (*Under 10 / 10–13 / 14+*), and a dedicated **⚙️ Settings** tab.
@@ -47,11 +47,23 @@ Block Page Portal (:8088 LAN)      ──┘              │
 
 ## Quick Installation on OPNsense (Signed GUI Plugin Repository)
 
-Register the cryptographically signed KiddoGate package repository once (via SSH or router console):
+Register the cryptographically signed KiddoGate package repository once (via SSH or router console). You can download and inspect `opnsense.sh` first:
+
+```sh
+fetch -o /tmp/opnsense.sh https://pkg.kiddogate.com/opnsense.sh
+less /tmp/opnsense.sh
+sh /tmp/opnsense.sh
+```
+
+Or run the one-liner directly:
 
 ```sh
 fetch -o - https://pkg.kiddogate.com/opnsense.sh | sh
 ```
+
+- **Signed Repository Public Key (`kiddogate.pub`) SHA-256 Fingerprint:**
+  `923f091f772909309aec89684fff645cde3a0dd0d83d82f8dbfe569939173bd1`
+- Repository build & signing source: [`scripts/build-signed-repo.sh`](scripts/build-signed-repo.sh) (RSA-4096 `pkg repo` signatures for both `FreeBSD:14:amd64` and `FreeBSD:14:aarch64`).
 
 Then install directly from the OPNsense WebGUI:
 1. Open **System → Firmware → Plugins**, click **Check for updates**, search for **`os-kiddogate`**, and click **`+`** to install.
@@ -71,17 +83,20 @@ sh ./scripts/run-diagnostics.sh
 
 ---
 
-## Security Model
-- **Strict LAN-Only Access:** Both `/kiddogate/` and the port `8088` Block Page reject any non-RFC1918 / non-loopback client IP with `403 Forbidden`.
-- **CSRF & Brute-Force Protection:** State-changing API calls require `POST` + `X-KiddoGate-Token` header; PIN is accepted only via rate-limited `POST action=auth` with atomic `flock` progressive lockouts; restricted child devices are blocked from `/kiddogate/` with `403`.
-- **Zero Shell Interpolation:** All backend `configd` actions use parameterized `configdpRun` arrays, `ipaddress` validation, `pfctl -f -` stdin loading, and strict `Content-Security-Policy` headers.
-- **Zero-Exposure Block Page:** Port `8088` only displays the requesting device's own profile status and exposes zero router credentials, tokens, or admin actions.
+## Security Model & Scope
+- **No Default Weak PIN:** The Local Parent Web App (`/kiddogate/`) automatically generates a cryptographically random 10-character passcode on first setup and explicitly rejects weak passcodes (such as `1234` or anything under 6 characters).
+- **Strict LAN-Only Access:** Both `/kiddogate/` and the port `8088` Kids Request Portal reject non-RFC1918 / non-loopback client IPs with `403 Forbidden`, and restricted child devices are blocked from `/kiddogate/` with `403`. *(For multi-VLAN or untrusted guest Wi-Fi setups, restrict access to your trusted parent LAN interface via OPNsense firewall rules.)*
+- **CSRF & Brute-Force Protection:** State-changing API calls require `POST` + `X-KiddoGate-Token` header; passcode sign-in is accepted only via rate-limited `POST action=auth` with atomic `flock` progressive lockouts.
+- **Zero Shell Interpolation:** All backend `configd` actions use parameterized `configdpRun` arrays, `ipaddress` validation, `pfctl -f -` stdin loading, TLS 1.2+ minimum versions, and strict `Content-Security-Policy` headers.
+- **Kids Request Portal (`:8088` HTTP / Optional `:8448` HTTPS):** Defaults to LAN HTTP `:8088` so native OS captive-portal sheets load without untrusted self-signed certificate errors; exposes **zero** router credentials, tokens, or admin actions (child requests always require parent approval). Optional HTTPS `:8448` can be enabled in settings.
+- **Optional End-to-End Encrypted Remote Relay (OFF by Default):** Uses per-phone Ed25519 signing + X25519 ECDH key exchange, HKDF-SHA256 + ChaCha20-Poly1305 AEAD encryption, 90-second single-use pairing nonces, a strict allowlist of parental-control actions (`ALLOWED_REMOTE_ACTIONS` — never exposes router SSH, WAN rules, or OPNsense admin endpoints), and instant per-phone revocation. The relay operator sees only encrypted ciphertext.
+- **Network-Level Limitations (Transparent Scope):** Because KiddoGate operates strictly at the router without installing device agents or MITM root CAs, it cannot control traffic that bypasses your home router (such as cellular 5G/LTE data) or newly invented/unlisted VPN endpoints, and randomized-MAC correlation is heuristic (disabling Private Wi-Fi Address on your home SSID is recommended for best accuracy — see [docs.html#kids-devices](https://kiddogate.com/docs.html#kids-devices)).
 
 ---
 
 ## KiddoGate Ecosystem
 - **Website & Setup Guide:** [kiddogate.com](https://kiddogate.com) • [Configuration Docs](https://kiddogate.com/docs.html) • **Support:** `support@kiddogate.com`
-- **Native Companion App & Encrypted Remote Relay:** Free on your home network; optional **KiddoGate Pro ($2.99/mo, 14-day free trial)** unlocks remote access from anywhere and instant encrypted push notifications for every paired parent phone on your router.
+- **Native Companion App & Encrypted Remote Relay:** Android companion app launching first (iOS native app coming soon — iPhone parents can use the built-in Local Web App `/kiddogate/` in Safari). Free on your home network; optional **KiddoGate Pro ($2.99/mo, 14-day free trial)** unlocks remote access from anywhere and instant encrypted push notifications for every paired parent phone on your router.
 - **Support the Project:** [ko-fi.com/kiddogate](https://ko-fi.com/kiddogate)
 - **Other Platforms:** Native pfSense CE port is planned for a future release.
 

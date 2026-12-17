@@ -559,7 +559,7 @@
                 $("#mobile-pair-url").val(fullUrl);
                 $("#mobile-open-link").attr("href", fullUrl);
                 $("#mobile-base-link").text(baseUrl).attr("href", baseUrl);
-                $("#mobile-pair-pin").text(data.pin || "1234");
+                $("#mobile-pair-pin").text(data.pin || "—");
                 renderPairingQrCode(fullUrl);
             });
         }
