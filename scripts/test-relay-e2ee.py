@@ -121,7 +121,7 @@ class TestRelayE2EE(unittest.TestCase):
         # Replay of exact same req_id MUST be rejected (even after simulated daemon restart!)
         self.assertIsNone(dispatcher.handle_rpc_envelope(env))
         restarted_dispatcher = relay.RelayDispatcher(
-            identity_path=self.ident_path,
+            identity_path=self.id_path,
             phones_path=self.phones_path,
             action_executor=fake_executor,
         )
