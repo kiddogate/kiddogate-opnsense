@@ -104,6 +104,12 @@ class TestRelayE2EE(unittest.TestCase):
             peer_box_pub_b64=qr["router_box_pub"],
             my_sign_priv_b64=phone["sign_priv"],
         )
+        # Forged/invalid signature with same req_id MUST be rejected AND MUST NOT poison replay cache!
+        forged_env = dict(env)
+        forged_env["sig"] = "A" * len(env["sig"])
+        self.assertIsNone(dispatcher.handle_rpc_envelope(forged_env))
+
+        # Genuine signed request with that exact req_id MUST still succeed
         resp_env = dispatcher.handle_rpc_envelope(env)
         self.assertIsNotNone(resp_env)
 

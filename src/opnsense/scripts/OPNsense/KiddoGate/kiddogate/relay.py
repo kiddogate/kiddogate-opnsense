@@ -643,7 +643,7 @@ class RelayDispatcher:
         }
 
     def _check_and_record_replay(self, phone_id: str, req_id: str) -> bool:
-        if not req_id or len(req_id) > 96:
+        if not req_id or len(req_id) > 64:
             return False
         key = f"{phone_id}:{req_id}"
         now = time.time()
@@ -660,15 +660,20 @@ class RelayDispatcher:
         self._seen_req_ids[key] = now
         try:
             _atomic_write_json(self.replay_path, self._seen_req_ids, mode=0o600)
-        except Exception:
-            pass
+        except Exception as e:
+            # Fail closed if replay cache persistence fails
+            self._seen_req_ids.pop(key, None)
+            _log(f"Replay cache persistence failed (failing closed): {e}")
+            return False
         return True
 
     def handle_rpc_envelope(self, envelope: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not isinstance(envelope, dict):
+            return None
         ident = load_or_create_identity(self.identity_path)
         phone_id = str(envelope.get("phone_id") or "")
         req_id = str(envelope.get("req_id") or "")
-        if not req_id or len(req_id) > 96:
+        if not req_id or len(req_id) > 64:
             return None
         phones = _read_json(self.phones_path, {})
         phone = phones.get(phone_id) if isinstance(phones, dict) else None
