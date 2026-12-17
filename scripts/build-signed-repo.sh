@@ -102,19 +102,25 @@ EOD
 }
 EOF
 
-# 3. Build signed FreeBSD pkg repo for both amd64 and aarch64
+# 3. Build signed FreeBSD pkg repos for FreeBSD 14 (OPNsense 24.7–26.1) and FreeBSD 15 (OPNsense 26.7+)
 rm -rf "${OUT_DIR}"
-mkdir -p "${OUT_DIR}/FreeBSD:14:amd64" "${OUT_DIR}/FreeBSD:14:aarch64"
+for FBSD_VER in 14 15; do
+  sed -e "s/^ABI: .*/ABI: \"FreeBSD:${FBSD_VER}:*\"/" \
+      -e "s/^arch: .*/arch: \"freebsd:${FBSD_VER}:*\"/" \
+      "${STAGEDIR}/+MANIFEST" > "${STAGEDIR}/+MANIFEST.tmp"
+  mv -f "${STAGEDIR}/+MANIFEST.tmp" "${STAGEDIR}/+MANIFEST"
 
-echo "[*] Creating architecture-independent package ${PKG_NAME}-${PKG_VERSION}.pkg..."
-pkg create -m "${STAGEDIR}" -r "${STAGEDIR}" -p "${PLIST}" -o "${OUT_DIR}/FreeBSD:14:amd64"
-cp -f "${OUT_DIR}/FreeBSD:14:amd64/"*.pkg "${OUT_DIR}/FreeBSD:14:aarch64/"
+  mkdir -p "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64" "${OUT_DIR}/FreeBSD:${FBSD_VER}:aarch64"
+  echo "[*] Creating architecture-independent package ${PKG_NAME}-${PKG_VERSION}.pkg (FreeBSD:${FBSD_VER}:*)..."
+  pkg create -m "${STAGEDIR}" -r "${STAGEDIR}" -p "${PLIST}" -o "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64"
+  cp -f "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64/"*.pkg "${OUT_DIR}/FreeBSD:${FBSD_VER}:aarch64/"
 
-echo "[*] Signing pkg repository catalogs..."
-pkg repo "${OUT_DIR}/FreeBSD:14:amd64" "${PRIV_KEY}"
-pkg repo "${OUT_DIR}/FreeBSD:14:aarch64" "${PRIV_KEY}"
-echo "[*] Verifying embedded signature in packagesite.pkg:"
-tar -tf "${OUT_DIR}/FreeBSD:14:amd64/packagesite.pkg"
+  echo "[*] Signing pkg repository catalogs for FreeBSD:${FBSD_VER}..."
+  pkg repo "${OUT_DIR}/FreeBSD:${FBSD_VER}:amd64" "${PRIV_KEY}"
+  pkg repo "${OUT_DIR}/FreeBSD:${FBSD_VER}:aarch64" "${PRIV_KEY}"
+done
+echo "[*] Verifying embedded signature in FreeBSD:15:amd64/packagesite.pkg:"
+tar -tf "${OUT_DIR}/FreeBSD:15:amd64/packagesite.pkg"
 
 cp -f "${PUB_KEY}" "${OUT_DIR}/kiddogate.pub"
 PUB_KEY_CONTENT="$(cat "${PUB_KEY}")"
