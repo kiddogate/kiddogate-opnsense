@@ -15,6 +15,30 @@
 
 **KiddoGate™** (`os-kiddogate`) is a lightweight (~40–60 MB RAM), 100% local OPNsense plugin that brings modern, family-friendly parental controls directly to your home router — with **no cloud telemetry**, **no VLANs required**, and **no software to install on kids' devices** (works on iPhones, Androids, Windows/Mac laptops, Nintendo Switch, Fire TV, Xbox, and PlayStation).
 
+## Screenshots
+
+### OPNsense Plugin WebGUI
+<p align="center">
+  <img src="docs/screenshots/opnsense-dashboard.png" alt="OPNsense Plugin Dashboard and Quick Controls" width="100%" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/opnsense-activity.png" alt="7-Day Screen Time, BGP ASNs, Community Feeds and Suricata L7" width="49%" />
+  <img src="docs/screenshots/opnsense-settings.png" alt="OPNsense Filtering and Anti-Bypass Settings" width="49%" />
+</p>
+
+### Local Parent Web App (`/kiddogate/`)
+<p align="center">
+  <img src="docs/screenshots/webapp-family.png" alt="Local Parent Web App" width="100%" />
+</p>
+
+### Android Companion App *(iOS Coming Soon)*
+<p align="center">
+  <img src="docs/screenshots/mobile-family.png" alt="Mobile Family Dashboard" width="24%" />
+  <img src="docs/screenshots/mobile-schedules.png" alt="Mobile Schedules and Bedtimes" width="24%" />
+  <img src="docs/screenshots/mobile-activity.png" alt="Mobile 7-Day Activity" width="24%" />
+  <img src="docs/screenshots/mobile-settings.png" alt="Mobile Settings and Push Alerts" width="24%" />
+</p>
+
 ### Key Features
 - **Simple Mode for Everyday Parenting** — Jargon-free mobile web app (`/kiddogate/`) and native companion app with 1-tap **🍽️ Dinner 30m**, **Pause** (30m / 1h / Until Resumed), **📚 Homework Focus Mode**, **⏱️ +Time** (+15m / +30m / +1h / Reset with live timezone-proof countdown badges), **multi-parent live sync**, **1-tap Age Presets** (*Under 10 / 10–13 / 14+*), and a dedicated **⚙️ Settings** tab.
 - **Per-Child & Per-Device Screen Time** — Active `pf` traffic-delta tracking (ignores idle background chatter), separate weekday & weekend limits, **Per-App Daily Time Limits** (e.g., `YouTube 45m`, `Roblox 60m`), and interactive **Today / 7-Day Per-Device Breakdown** charts.
