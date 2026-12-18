@@ -87,7 +87,7 @@ fetch -o - https://pkg.kiddogate.com/opnsense.sh | sh
 
 - **Signed Repository Public Key (`kiddogate.pub`) SHA-256 Fingerprint:**
   `923f091f772909309aec89684fff645cde3a0dd0d83d82f8dbfe569939173bd1`
-- Repository build & signing source: [`scripts/build-signed-repo.sh`](scripts/build-signed-repo.sh) (RSA-4096 `pkg repo` signatures for both `FreeBSD:14:amd64` and `FreeBSD:14:aarch64`).
+- Repository build & signing source: [`scripts/build-signed-repo.sh`](scripts/build-signed-repo.sh) (RSA-4096 `pkg repo` signatures for `FreeBSD:14:amd64`/`aarch64` on OPNsense 24.7–26.1 and `FreeBSD:15:amd64`/`aarch64` on OPNsense 26.7+).
 
 Then install directly from the OPNsense WebGUI:
 1. Open **System → Firmware → Plugins**, click **Check for updates**, search for **`os-kiddogate`**, and click **`+`** to install.
@@ -102,6 +102,7 @@ Then install directly from the OPNsense WebGUI:
 cd /root/os-kiddogate
 python3 ./scripts/check-code.py
 python3 ./scripts/test-mac-rotation.py
+python3 ./scripts/test-relay-e2ee.py
 sh ./scripts/run-diagnostics.sh
 ```
 
@@ -120,7 +121,7 @@ sh ./scripts/run-diagnostics.sh
 
 ## KiddoGate Ecosystem
 - **Website & Setup Guide:** [kiddogate.com](https://kiddogate.com) • [Configuration Docs](https://kiddogate.com/docs.html) • **Support:** `support@kiddogate.com`
-- **Native Companion App & Encrypted Remote Relay:** Android companion app launching first (iOS native app coming soon — iPhone parents can use the built-in Local Web App `/kiddogate/` in Safari). Free on your home network; optional **KiddoGate Pro ($2.99/mo per router — not per phone or app, 14-day free trial)** unlocks remote access from anywhere and instant encrypted push notifications for every paired parent phone on your router.
+- **Native Companion App & Encrypted Remote Relay:** Android companion app launching first (iOS native app coming soon — iPhone parents can use the built-in Local Web App `/kiddogate/` in Safari). Free on your home network; optional **KiddoGate Pro ($2.99/mo per router — not per phone or app, 14-day free trial)** unlocks remote access from anywhere and instant encrypted push notifications for unlimited paired parent phones on your router. Both Free and Pro are 100% ad-free with no tracking or analytics.
 - **Support the Project:** [ko-fi.com/kiddogate](https://ko-fi.com/kiddogate)
 - **Other Platforms:** Native pfSense CE port is planned for a future release.
 
