@@ -18,13 +18,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.11"
-
-      - name: Install PHP CLI for lint checks
-        run: sudo apt-get update && sudo apt-get install -y php-cli
+      - name: Install PHP CLI and Python cryptography (signed apt packages)
+        run: sudo apt-get update && sudo apt-get install -y php-cli python3-cryptography
 
       - name: Run static code, PHP, XML, and shell lint suite
         run: python3 ./scripts/check-code.py
@@ -33,6 +28,4 @@ jobs:
         run: python3 ./scripts/test-mac-rotation.py
 
       - name: Run E2EE relay & pairing unit tests
-        run: |
-          python3 -m pip install --quiet cryptography
-          python3 ./scripts/test-relay-e2ee.py
+        run: python3 ./scripts/test-relay-e2ee.py
