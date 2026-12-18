@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/kiddogate/kiddogate-opnsense/actions/workflows/ci.yml"><img src="https://github.com/kiddogate/kiddogate-opnsense/actions/workflows/ci.yml/badge.svg" alt="KiddoGate CI" /></a>
+  <a href="https://www.bestpractices.dev/projects/18358"><img src="https://www.bestpractices.dev/projects/18358/badge" alt="OpenSSF Best Practices" /></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/kiddogate/kiddogate-opnsense"><img src="https://api.scorecard.dev/projects/github.com/kiddogate/kiddogate-opnsense/badge" alt="OpenSSF Scorecard" /></a>
   <a href="https://pkg.kiddogate.com"><img src="https://img.shields.io/badge/OPNsense-24.7%20--%2026.7%2B-0d9488?style=flat" alt="OPNsense 24.7-26.7+" /></a>
   <a href="https://pkg.kiddogate.com"><img src="https://img.shields.io/badge/pkg%20repo-RSA--4096%20Signed-2563eb?style=flat" alt="RSA-4096 Signed Repo" /></a>
