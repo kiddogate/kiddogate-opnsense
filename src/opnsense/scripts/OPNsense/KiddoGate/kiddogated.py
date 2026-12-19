@@ -4150,6 +4150,12 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
     app_usage = state.setdefault("suricata_app_usage", {})
     app_bw = state.setdefault("suricata_app_bandwidth", {})
     ip_app_map = state.setdefault("suricata_ip_to_app", {})
+    # Prune legacy unscoped dst_ip entries and expired (>10m) src_ip|dst_ip mappings
+    # so shared CDN IPs (Akamai/Fastly/Cloudflare) never misattribute flows across devices.
+    for _k_ip in list(ip_app_map.keys()):
+        _v_ip = ip_app_map.get(_k_ip)
+        if "|" not in _k_ip or not isinstance(_v_ip, list) or len(_v_ip) != 2 or (now_ts - float(_v_ip[1] or 0)) > 600:
+            ip_app_map.pop(_k_ip, None)
     webhook_rl = state.setdefault("suricata_webhook_rl", {})
     ip_domain_map = state.setdefault("ip_to_domain_map", {})
     dev_fp_map = state.setdefault("suricata_device_fp", {})
@@ -4504,7 +4510,10 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                     elif total_bytes > 0:
                         bytes_up = int(flow_obj.get("bytes_toserver", 0) or 0)
                         # Record per-app bandwidth (MB/GB) for Activity tab + active usage metering
-                        mapped_dom = ip_app_map.get(dst_ip, "")
+                        _mapped_rec = ip_app_map.get(f"{src_ip}|{dst_ip}")
+                        mapped_dom = ""
+                        if isinstance(_mapped_rec, list) and len(_mapped_rec) == 2 and (now_ts - float(_mapped_rec[1] or 0)) <= 600:
+                            mapped_dom = str(_mapped_rec[0] or "")
                         matched_svc_k = ""
                         if mapped_dom:
                             bw_bucket = app_bw.setdefault(pol["profile_name"], {})
@@ -4697,7 +4706,7 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                     base_d = ".".join(parts[-2:]) if len(parts) >= 2 else matched_sni
                     p_bucket = app_usage.setdefault(pol["profile_name"], {})
                     p_bucket[base_d] = p_bucket.get(base_d, 0) + 1
-                    ip_app_map[dst_ip] = base_d
+                    ip_app_map[f"{src_ip}|{dst_ip}"] = [base_d, int(now_ts)]
                     if len(ip_app_map) > 500:
                         for k_old in list(ip_app_map.keys())[:100]:
                             ip_app_map.pop(k_old, None)
