@@ -58,6 +58,9 @@ cp -Rf "${REPO_ROOT}/src/opnsense/"* "${STAGEDIR}/usr/local/opnsense/"
 cp -Rf "${REPO_ROOT}/src/www/kiddogate/"* "${STAGEDIR}/usr/local/opnsense/www/kiddogate/"
 cp -Rf "${REPO_ROOT}/src/www/kiddogate/"* "${STAGEDIR}/usr/local/www/kiddogate/"
 
+# Strip any Windows CRLF line endings from staged scripts/configs so FreeBSD shebangs never fail
+find "${STAGEDIR}" -type f \( -name "*.py" -o -name "*.sh" -o -name "*.php" -o -name "*.conf" -o -name "*.xml" -o -name "*.volt" -o -name "os-kiddogate" -o -name "+TARGETS" -o -name "rc.conf.d" \) -exec sed -i '' 's/\r$//' {} +
+
 chmod 755 "${STAGEDIR}/usr/local/etc/rc.d/os-kiddogate"
 chmod 755 "${STAGEDIR}/usr/local/opnsense/scripts/OPNsense/KiddoGate/kiddogated.py"
 
