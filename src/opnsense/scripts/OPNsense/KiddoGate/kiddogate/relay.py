@@ -874,22 +874,31 @@ def send_encrypted_push_to_paired_phones(
                     nonce, json.dumps(pt_obj, separators=(",", ":")).encode("utf-8"), aad
                 )
                 ct_b64 = _b64e(ct)
+                plat = str(p.get("platform") or "ios").strip().lower()
+                tok_clean = str(tok).strip()
+                ev_clean = str(event_type or "").strip().lower()
+                ct_hash = hashlib.sha256(ct_b64.encode("utf-8")).hexdigest()
                 sig_b64 = sign_ed25519(
                     ident["sign_priv_b64"],
                     f"push:{ident['router_id']}:{pid}:{now_ts}:{nonce_b64}",
+                )
+                relay_sig_b64 = sign_ed25519(
+                    ident["sign_priv_b64"],
+                    f"push2:{ident['router_id']}:{pid}:{plat}:{tok_clean}:{ev_clean}:{now_ts}:{nonce_b64}:{ct_hash}",
                 )
                 req_body = json.dumps(
                     {
                         "v": 1,
                         "router_id": ident["router_id"],
                         "phone_id": pid,
-                        "platform": p.get("platform") or "ios",
-                        "push_token": tok,
+                        "platform": plat,
+                        "push_token": tok_clean,
                         "ts": now_ts,
                         "nonce": nonce_b64,
                         "ciphertext": ct_b64,
                         "sig": sig_b64,
-                        "event_type": event_type,
+                        "relay_sig": relay_sig_b64,
+                        "event_type": ev_clean,
                     }
                 ).encode("utf-8")
                 req = urllib.request.Request(
