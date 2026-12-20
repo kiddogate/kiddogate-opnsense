@@ -132,8 +132,14 @@ PUB_KEY_CONTENT="$(cat "${PUB_KEY}")"
 cat <<EOF > "${OUT_DIR}/opnsense.sh"
 #!/bin/sh
 # KiddoGate Signed OPNsense Repository Bootstrap
-# Usage: fetch -o - ${REPO_URL}/opnsense.sh | sh
+# Usage: fetch -o - ${REPO_URL}/opnsense.sh | sh   (or '| sudo sh' if non-root)
 set -e
+
+if [ "\$(id -u)" -ne 0 ]; then
+  echo "[!] Please run as root, or pipe to sudo sh:"
+  echo "    fetch -o - ${REPO_URL}/opnsense.sh | sudo sh"
+  exit 1
+fi
 
 PUB_PATH="/usr/local/etc/pkg/kiddogate.pub"
 REPO_CONF="/usr/local/etc/pkg/repos/KiddoGate.conf"

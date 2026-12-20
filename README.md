@@ -80,18 +80,20 @@ Block Page Portal (:8088 LAN)      ──┘              │
 
 ## Quick Installation on OPNsense (Signed GUI Plugin Repository)
 
-Register the cryptographically signed KiddoGate package repository once (via SSH or router console). You can download and inspect `opnsense.sh` first:
+Register the cryptographically signed KiddoGate package repository once as `root` via SSH or router console (if logged in as a non-root admin user, use `sudo sh`). You can download and inspect `opnsense.sh` first:
 
 ```sh
 fetch -o /tmp/opnsense.sh https://pkg.kiddogate.com/opnsense.sh
 less /tmp/opnsense.sh
-sh /tmp/opnsense.sh
+sh /tmp/opnsense.sh        # or: sudo sh /tmp/opnsense.sh
 ```
 
 Or run the one-liner directly:
 
 ```sh
 fetch -o - https://pkg.kiddogate.com/opnsense.sh | sh
+# If logged in as a non-root user:
+fetch -o - https://pkg.kiddogate.com/opnsense.sh | sudo sh
 ```
 
 - **Signed Repository Public Key (`kiddogate.pub`) SHA-256 Fingerprint:**
