@@ -779,7 +779,7 @@
             <span id="pc-router-clock" style="display:none; font-size:13px; font-weight:600; padding:4px 12px; border-radius:999px; background:#1e293b; color:#f8fafc; border:1px solid #38bdf8; vertical-align:middle; margin-left:6px; letter-spacing:0.02em;"></span>
         </h3>
         <div class="pull-right">
-            <button id="btn-open-native-pair-modal" type="button" class="btn btn-success btn-sm" style="margin-right: 6px;">
+            <button id="btn-open-native-pair-modal" type="button" class="btn btn-success btn-sm" style="margin-right: 6px; background:#15803d; border-color:#166534; color:#ffffff; font-weight:600;">
                 <i class="fa fa-qrcode"></i> {{ lang._('Pair Mobile App') }}
             </button>
             <button id="btn-open-mobile-modal" type="button" class="btn btn-info btn-sm" style="margin-right: 6px;">
@@ -807,7 +807,7 @@
             <button id="btn-refresh-companion-status" type="button" class="btn btn-default btn-xs" style="margin-right:4px;" title="Refresh status">
                 <i class="fa fa-refresh"></i>
             </button>
-            <button id="btn-dash-pair-phone" type="button" class="btn btn-success btn-xs">
+            <button id="btn-dash-pair-phone" type="button" class="btn btn-success btn-xs" style="background:#15803d; border-color:#166534; color:#ffffff; font-weight:600;">
                 <i class="fa fa-qrcode"></i> {{ lang._('Pair Phone') }}
             </button>
         </div>
