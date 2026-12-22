@@ -275,7 +275,7 @@ class TestRelayE2EE(unittest.TestCase):
         )
         self.assertEqual(res["result"], "ok")
         self.assertEqual(res["v"], 2)
-        ack_msg = f"pair2-ack:{res['router_id']}:{phone['phone_id']}:{phone['sign_pub']}:{phone['box_pub']}:{qr['pairing_nonce']}"
+        ack_msg = f"pair2-ack:{res['router_id']}:{phone['phone_id']}:{phone['sign_pub']}:{phone['box_pub']}:{qr['pairing_nonce']}:{res['relay_url']}"
         self.assertTrue(relay.verify_ed25519(res["router_sign_pub"], res["pair_sig"], ack_msg))
 
         # 3. Replaying the exact same encrypted v2 request MUST fail (single-use nonce consumed)

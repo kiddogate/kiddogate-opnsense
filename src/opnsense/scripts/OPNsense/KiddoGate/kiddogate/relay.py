@@ -434,7 +434,7 @@ def complete_pairing_v2(
         }
         _atomic_write_json(phones_path, phones, mode=0o600)
 
-    ack_msg = f"pair2-ack:{ident['router_id']}:{phone_id}:{phone_sign_pub}:{phone_box_pub}:{expected}"
+    ack_msg = f"pair2-ack:{ident['router_id']}:{phone_id}:{phone_sign_pub}:{phone_box_pub}:{expected}:{relay_url}"
     pair_sig = sign_ed25519(ident["sign_priv_b64"], ack_msg)
     return {
         "result": "ok",
