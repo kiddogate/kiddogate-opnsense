@@ -3200,7 +3200,10 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         [3, 70, 55, 15, 1, [6, 22]],
         [4, 100, 80, 20, 1, [6, 26]],
         [5, 134, 108, 26, 1, [6, 30]],
-        [6, 172, 136, 18, 2, [6, 34]]
+        [6, 172, 136, 18, 2, [6, 34]],
+        [7, 196, 156, 20, 2, [6, 22, 38]],
+        [8, 242, 194, 24, 2, [6, 24, 42]],
+        [9, 292, 232, 30, 2, [6, 26, 46]]
       ];
       let vInfo = VERS[VERS.length - 1];
       for (let vIdx = 0; vIdx < VERS.length; vIdx++) {
@@ -3270,6 +3273,15 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       for (let i = 8; i < size - 8; i++) { if (!isFunc[6][i]) setFunc(6, i, i % 2 === 0); if (!isFunc[i][6]) setFunc(i, 6, i % 2 === 0); }
       setFunc(size - 8, 8, true);
       for (let i = 0; i <= 8; i++) { if (i !== 6) { isFunc[8][i] = true; isFunc[i][8] = true; } if (i < 8) isFunc[8][size - 1 - i] = true; if (i < 7) isFunc[size - 1 - i][8] = true; }
+      const VER_BITS = { 7: 0x07C94, 8: 0x085BC, 9: 0x09A99 };
+      if (ver >= 7 && VER_BITS[ver]) {
+        const vBits = VER_BITS[ver];
+        for (let i = 0; i < 18; i++) {
+          const vb = ((vBits >> i) & 1) === 1;
+          const vr = Math.floor(i / 3), vc = size - 11 + (i % 3);
+          setFunc(vr, vc, vb); setFunc(vc, vr, vb);
+        }
+      }
       let bitIdx = 0, totalBits = finalWords.length * 8, upward = true;
       for (let right = size - 1; right >= 1; right -= 2) {
         if (right === 6) right = 5;
