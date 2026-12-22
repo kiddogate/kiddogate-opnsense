@@ -4498,7 +4498,7 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                         matched_reason = match_sni_policy(sni, pol)
                         matched_sni = sni.lower().strip()
                         layer_label = "TLS SNI"
-                        if matched_reason and ("DoH" in matched_reason or "Private Relay" in matched_reason or "Vpn" in matched_reason):
+                        if matched_reason and ("Vpn" in matched_reason or "Proxy" in matched_reason or "Tor" in matched_reason):
                             is_bypass_or_threat = True
                     if not matched_reason and pol["block_vpn"] and ja3_h in STEALTH_VPN_TOR_JA3:
                         matched_reason = "Category: VPN / Tor (JA3)"
@@ -4511,7 +4511,7 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                         matched_reason = match_sni_policy(sni, pol)
                         matched_sni = sni.lower().strip()
                         layer_label = "QUIC SNI"
-                        if matched_reason and ("DoH" in matched_reason or "Private Relay" in matched_reason or "Vpn" in matched_reason):
+                        if matched_reason and ("Vpn" in matched_reason or "Proxy" in matched_reason or "Tor" in matched_reason):
                             is_bypass_or_threat = True
                 elif ev_type == "http":
                     http_obj = ev.get("http") or {}
@@ -4743,7 +4743,7 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                         )
                         if is_bypass_or_threat:
                             dev_info = online_ip_to_dev.get(src_ip)
-                            dev_lbl = dev_info[1] if dev_info else src_ip
+                            dev_lbl = (dev_info[1] if dev_info else "") or load_hostname_cache().get(src_ip, "") or src_ip
                             _maybe_push_suricata_alert(
                                 pol["profile_name"],
                                 f"Bypass Blocked: {pol['profile_name']}",
