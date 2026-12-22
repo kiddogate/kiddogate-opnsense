@@ -696,9 +696,13 @@
                 ajaxCall('/api/kiddogate/service/createNativePairing', {}, function(res) {
                     if (res && res.result === 'ok' && res.pairing) {
                         var p = res.pairing;
-                        var uri = (p.lan_url && p.pairing_nonce)
-                            ? ('kiddogate://pair?u=' + p.lan_url + '&n=' + p.pairing_nonce + '&fp=' + (p.fp || ''))
-                            : String(p.short_uri || '').replace(/&amp;/gi, '&');
+                        var uri = String(p.short_uri || '').replace(/&amp;/gi, '&');
+                        if (!uri && p.lan_url && p.pairing_nonce) {
+                            var boxParam = p.router_box_pub
+                                ? '&b=' + encodeURIComponent(String(p.router_box_pub).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''))
+                                : '';
+                            uri = 'kiddogate://pair?u=' + p.lan_url + '&n=' + p.pairing_nonce + '&fp=' + (p.fp || '') + boxParam;
+                        }
                         if (!uri) {
                             uri = 'kiddogate://pair?data=' + encodeURIComponent(btoa(JSON.stringify(p)));
                         }
