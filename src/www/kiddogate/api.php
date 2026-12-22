@@ -493,6 +493,8 @@ switch ($action) {
                 'days' => parseCsvList($s->days),
                 'start_time' => (string)$s->start_time,
                 'end_time' => (string)$s->end_time,
+                'start_date' => (string)$s->start_date,
+                'end_date' => (string)$s->end_date,
                 'description' => (string)$s->description
             ];
         }
@@ -859,6 +861,14 @@ switch ($action) {
             if (isset($jsonBody['end_time'])) {
                 $node->end_time = trim($jsonBody['end_time']);
             }
+            if (array_key_exists('start_date', $jsonBody)) {
+                $sd = trim((string)($jsonBody['start_date'] ?? ''));
+                $node->start_date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $sd) ? $sd : '';
+            }
+            if (array_key_exists('end_date', $jsonBody)) {
+                $ed = trim((string)($jsonBody['end_date'] ?? ''));
+                $node->end_date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $ed) ? $ed : '';
+            }
             $mdl->serializeToConfig();
             Config::getInstance()->save();
             $backend->configdRun('kiddogate sync');
@@ -1083,7 +1093,9 @@ switch ($action) {
                 'mode' => (string)$s->mode,
                 'days' => parseCsvList($s->days),
                 'start_time' => (string)$s->start_time,
-                'end_time' => (string)$s->end_time
+                'end_time' => (string)$s->end_time,
+                'start_date' => (string)$s->start_date,
+                'end_date' => (string)$s->end_date
             ];
         }
         $expGeneral = [
@@ -1189,6 +1201,8 @@ switch ($action) {
             }
             if (preg_match('/^\d{2}:\d{2}$/', (string)($sIn['start_time'] ?? ''))) $sNode->start_time = $sIn['start_time'];
             if (preg_match('/^\d{2}:\d{2}$/', (string)($sIn['end_time'] ?? ''))) $sNode->end_time = $sIn['end_time'];
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($sIn['start_date'] ?? ''))) $sNode->start_date = $sIn['start_date'];
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($sIn['end_date'] ?? ''))) $sNode->end_date = $sIn['end_date'];
             $importedSchedules++;
         }
         if (is_array($policy['general'] ?? null)) {

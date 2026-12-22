@@ -42,6 +42,18 @@
         <help>24-hour end time (e.g. 07:00).</help>
     </field>
     <field>
+        <id>schedule.start_date</id>
+        <label>Start Date (Optional, YYYY-MM-DD)</label>
+        <type>text</type>
+        <help>Optional holiday/school-break start date (e.g. 2026-12-22). Leave blank for a regular year-round schedule. Active date-range schedules automatically override regular Bedtime/Homework rules during those dates.</help>
+    </field>
+    <field>
+        <id>schedule.end_date</id>
+        <label>End Date (Optional, YYYY-MM-DD)</label>
+        <type>text</type>
+        <help>Optional holiday/school-break end date (e.g. 2027-01-04). Leave blank for a regular year-round schedule.</help>
+    </field>
+    <field>
         <id>schedule.description</id>
         <label>Description</label>
         <type>text</type>

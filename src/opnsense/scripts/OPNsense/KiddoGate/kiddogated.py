@@ -264,6 +264,8 @@ def load_config(xml_path: str = CONFIG_XML_PATH) -> Dict:
                     "days": [d.lower() for d in parse_csv(sched.findtext("days") or "")],
                     "start_time": (sched.findtext("start_time") or "21:00").strip(),
                     "end_time": (sched.findtext("end_time") or "07:00").strip(),
+                    "start_date": (sched.findtext("start_date") or "").strip(),
+                    "end_date": (sched.findtext("end_date") or "").strip(),
                     "description": (sched.findtext("description") or "").strip()
                 }
 
@@ -2050,8 +2052,19 @@ def get_active_pf_ips(state: Dict = None, elapsed_sec: int = 30) -> Set[str]:
     return active_ips
 
 
+def is_schedule_date_active(sched: Dict, date_str: str) -> bool:
+    """Return True if a schedule's optional YYYY-MM-DD start_date/end_date window includes date_str."""
+    sd = str(sched.get("start_date") or "").strip()
+    ed = str(sched.get("end_date") or "").strip()
+    if sd and date_str < sd:
+        return False
+    if ed and date_str > ed:
+        return False
+    return True
+
+
 def is_time_in_schedule(sched: Dict, now: datetime.datetime) -> bool:
-    """Check if current local time falls inside a schedule rule (supports overnight spans like 21:00 -> 07:00)."""
+    """Check if current local time falls inside a schedule rule (supports overnight spans & optional calendar date ranges)."""
     if sched.get("enabled") != "1":
         return False
 
@@ -2065,17 +2078,20 @@ def is_time_in_schedule(sched: Dict, now: datetime.datetime) -> bool:
     end_min = eh * 60 + em
     now_min = now.hour * 60 + now.minute
     today_code = DAY_MAP[now.weekday()]
-    yesterday_code = DAY_MAP[(now.weekday() - 1) % 7]
+    yesterday_dt = now - datetime.timedelta(days=1)
+    yesterday_code = DAY_MAP[yesterday_dt.weekday()]
+    today_str = now.strftime("%Y-%m-%d")
+    yesterday_str = yesterday_dt.strftime("%Y-%m-%d")
     days = sched.get("days", [])
 
     if start_min <= end_min:
         # Same-day window (e.g. 15:00 to 17:00)
-        return (today_code in days) and (start_min <= now_min < end_min)
+        return is_schedule_date_active(sched, today_str) and (today_code in days) and (start_min <= now_min < end_min)
     else:
         # Overnight window (e.g. 21:00 to 07:00)
-        if now_min >= start_min and today_code in days:
+        if now_min >= start_min and today_code in days and is_schedule_date_active(sched, today_str):
             return True
-        if now_min < end_min and yesterday_code in days:
+        if now_min < end_min and yesterday_code in days and is_schedule_date_active(sched, yesterday_str):
             return True
         return False
 
@@ -2576,12 +2592,23 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                 pass
 
         # Evaluate time schedules (block, homework, allow_only)
+        # If any date-bounded (School Break / Holiday) schedule is active for this profile today,
+        # it automatically overrides regular year-round (undated) Bedtime/Homework schedules!
         active_block_sched = None
         active_block_sched_end = ""
         active_homework_sched = None
-        allow_only_schedules = [s for s in profile_schedules.get(uid, []) if s["mode"] == "allow_only"]
-        block_schedules = [s for s in profile_schedules.get(uid, []) if s["mode"] == "block"]
-        homework_schedules = [s for s in profile_schedules.get(uid, []) if s["mode"] == "homework"]
+        today_str = now.strftime("%Y-%m-%d")
+        all_prof_scheds = profile_schedules.get(uid, [])
+        dated_today = [
+            s for s in all_prof_scheds
+            if (s.get("start_date") or s.get("end_date")) and is_schedule_date_active(s, today_str)
+        ]
+        eff_scheds = dated_today if dated_today else [
+            s for s in all_prof_scheds if not (s.get("start_date") or s.get("end_date"))
+        ]
+        allow_only_schedules = [s for s in eff_scheds if s["mode"] == "allow_only"]
+        block_schedules = [s for s in eff_scheds if s["mode"] == "block"]
+        homework_schedules = [s for s in eff_scheds if s["mode"] == "homework"]
 
         for s in block_schedules:
             if is_time_in_schedule(s, now):

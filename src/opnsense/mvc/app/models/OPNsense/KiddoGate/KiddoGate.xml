@@ -338,6 +338,16 @@
                     <ValidationMessage>Time must be in 24-hour HH:MM format (e.g. 07:00).</ValidationMessage>
                     <Required>Y</Required>
                 </end_time>
+                <start_date type="TextField">
+                    <Mask>/^$|^\d{4}-\d{2}-\d{2}$/</Mask>
+                    <ValidationMessage>Date must be YYYY-MM-DD (e.g. 2026-12-22) or blank for year-round.</ValidationMessage>
+                    <Required>N</Required>
+                </start_date>
+                <end_date type="TextField">
+                    <Mask>/^$|^\d{4}-\d{2}-\d{2}$/</Mask>
+                    <ValidationMessage>Date must be YYYY-MM-DD (e.g. 2027-01-04) or blank for year-round.</ValidationMessage>
+                    <Required>N</Required>
+                </end_date>
                 <description type="DescriptionField">
                     <Required>N</Required>
                 </description>
