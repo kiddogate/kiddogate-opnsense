@@ -4697,17 +4697,42 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     if not already_blocked:
                         new_blocks_count += 1
+                        ts_now_int = int(now_ts)
                         ts_str = datetime.datetime.now().strftime("%H:%M:%S")
-                        l7_blocks_log.insert(0, {
-                            "timestamp": ts_str,
-                            "src_ip": src_ip,
-                            "dst_ip": f"{dst_ip}:{dst_port}" if dst_port else dst_ip,
-                            "profile": pol["profile_name"],
-                            "layer": layer_label,
-                            "sni": matched_sni,
-                            "reason": matched_reason,
-                            "url": f"https://{matched_sni}" if "." in matched_sni and " " not in matched_sni else ""
-                        })
+                        dst_str = f"{dst_ip}:{dst_port}" if dst_port else dst_ip
+                        sni_l = (matched_sni or "").strip().lower()
+                        prof_l = (pol["profile_name"] or "").strip().lower()
+                        merged_idx = -1
+                        for _bi, _be in enumerate(l7_blocks_log):
+                            if (
+                                str(_be.get("profile", "")).strip().lower() == prof_l
+                                and str(_be.get("sni", "")).strip().lower() == sni_l
+                                and (ts_now_int - int(_be.get("ts", 0) or 0)) < 43200
+                            ):
+                                merged_idx = _bi
+                                break
+                        if merged_idx >= 0:
+                            existing_b = l7_blocks_log.pop(merged_idx)
+                            existing_b["ts"] = ts_now_int
+                            existing_b["timestamp"] = ts_str
+                            existing_b["dst_ip"] = dst_str
+                            existing_b["hits"] = int(existing_b.get("hits", 1) or 1) + 1
+                            if matched_reason:
+                                existing_b["reason"] = matched_reason
+                            l7_blocks_log.insert(0, existing_b)
+                        else:
+                            l7_blocks_log.insert(0, {
+                                "ts": ts_now_int,
+                                "timestamp": ts_str,
+                                "src_ip": src_ip,
+                                "dst_ip": dst_str,
+                                "profile": pol["profile_name"],
+                                "layer": layer_label,
+                                "sni": matched_sni,
+                                "reason": matched_reason,
+                                "hits": 1,
+                                "url": f"https://{matched_sni}" if "." in matched_sni and " " not in matched_sni else ""
+                            })
                         del l7_blocks_log[100:]
                         append_activity_event(
                             state,
@@ -5566,6 +5591,8 @@ def run_daemon(pidfile: str) -> None:
                     "days": s_obj.get("days", []),
                     "start_time": s_obj.get("start_time", ""),
                     "end_time": s_obj.get("end_time", ""),
+                    "start_date": s_obj.get("start_date", ""),
+                    "end_date": s_obj.get("end_date", ""),
                 })
             act_payload = None
             if include_activity:
@@ -6268,13 +6295,17 @@ def get_activity_logs_payload() -> Dict:
                     if not act_badge:
                         continue
                     k = (c_ip, q_dom, act_badge)
-                    entry = dns_hit_counts.setdefault(k, {"count": 0, "last_seen": "", "reason": desc_reason})
+                    entry = dns_hit_counts.setdefault(k, {"count": 0, "last_seen": "", "ts": 0, "reason": desc_reason})
                     entry["count"] += int(r_cnt or 1)
                     if r_ts:
                         try:
-                            entry["last_seen"] = datetime.datetime.fromtimestamp(int(r_ts)).strftime("%H:%M:%S")
+                            ts_i = int(r_ts)
+                            if ts_i >= entry["ts"]:
+                                entry["ts"] = ts_i
+                                entry["last_seen"] = datetime.datetime.fromtimestamp(ts_i).strftime("%H:%M:%S")
                         except Exception:
-                            entry["last_seen"] = str(r_ts)
+                            if not entry["last_seen"]:
+                                entry["last_seen"] = str(r_ts)
         except Exception:
             pass
 
@@ -6308,11 +6339,32 @@ def get_activity_logs_payload() -> Dict:
                     if not act_badge:
                         continue
                     k = (c_ip, q_dom, act_badge)
-                    entry = dns_hit_counts.setdefault(k, {"count": 0, "last_seen": "", "reason": desc_reason})
+                    entry = dns_hit_counts.setdefault(k, {"count": 0, "last_seen": "", "ts": 0, "reason": desc_reason})
                     entry["count"] += 1
-                    m_ts = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}|\w+\s+\d+\s+\d{2}:\d{2}:\d{2})", r_line)
-                    if m_ts:
-                        entry["last_seen"] = m_ts.group(1)
+                    m_iso = re.search(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", r_line)
+                    if m_iso:
+                        try:
+                            dt_parsed = datetime.datetime.strptime(m_iso.group(1), "%Y-%m-%dT%H:%M:%S")
+                            ts_i = int(dt_parsed.timestamp())
+                            if ts_i >= entry["ts"]:
+                                entry["ts"] = ts_i
+                                entry["last_seen"] = dt_parsed.strftime("%H:%M:%S")
+                        except Exception:
+                            if not entry["last_seen"]:
+                                entry["last_seen"] = m_iso.group(1)[-8:]
+                    else:
+                        m_sys = re.search(r"([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2})", r_line)
+                        if m_sys:
+                            try:
+                                now_yr = datetime.datetime.now().year
+                                dt_parsed = datetime.datetime.strptime(f"{now_yr} {m_sys.group(1)}", "%Y %b %d %H:%M:%S")
+                                ts_i = int(dt_parsed.timestamp())
+                                if ts_i >= entry["ts"]:
+                                    entry["ts"] = ts_i
+                                    entry["last_seen"] = dt_parsed.strftime("%H:%M:%S")
+                            except Exception:
+                                if not entry["last_seen"]:
+                                    entry["last_seen"] = m_sys.group(1)[-8:]
         except Exception:
             pass
 
@@ -6326,7 +6378,8 @@ def get_activity_logs_payload() -> Dict:
             "url": f"https://{q_dom}",
             "action": act_type,
             "hits": d_stat["count"],
-            "last_seen": d_stat["last_seen"]
+            "last_seen": d_stat["last_seen"],
+            "ts": int(d_stat.get("ts", 0) or 0)
         })
 
     # 3b. Also include each device's active Unbound DNS view policy summary (categories, apps, SafeSearch, total blocked domains)
@@ -6383,7 +6436,14 @@ def get_activity_logs_payload() -> Dict:
     if ptr_cache_dirty:
         save_state(state)
 
-    dns_blocks.sort(key=lambda x: x.get("hits", 0), reverse=True)
+    dns_blocks.sort(
+        key=lambda x: (
+            0 if x.get("action") == "Active Unbound DNS Policy" else 1,
+            int(x.get("ts", 0) or 0),
+            int(x.get("hits", 0) or 0)
+        ),
+        reverse=True
+    )
 
     # Sort so rules with active blocked packets appear at the top
     pf_rule_hits.sort(key=lambda x: (x.get("packets", 0), x.get("bytes", 0)), reverse=True)
@@ -6528,19 +6588,40 @@ def get_activity_logs_payload() -> Dict:
     eve_paths = find_suricata_eve_paths()
     dyn_total = sum(len(v) for v in state.get("suricata_dynamic_blocks", {}).values() if isinstance(v, dict))
     suricata_blocks_out: List[Dict] = []
-    for sb in state.get("suricata_l7_blocks", [])[:50]:
+    sb_dedup: Dict[Tuple[str, str], Dict] = {}
+    sb_order: List[Tuple[str, str]] = []
+    for sb in state.get("suricata_l7_blocks", [])[:100]:
         s_ip = sb.get("src_ip", "")
         h_disp, p_disp = resolve_ip_display(s_ip)
-        suricata_blocks_out.append({
-            "hostname": h_disp,
-            "profile": sb.get("profile") or p_disp,
-            "layer": sb.get("layer", "Suricata L7"),
-            "sni": sb.get("sni", ""),
-            "dst_ip": sb.get("dst_ip", ""),
-            "reason": sb.get("reason", ""),
-            "url": sb.get("url", ""),
-            "timestamp": sb.get("timestamp", "")
-        })
+        prof_name = sb.get("profile") or p_disp
+        sni_val = (sb.get("sni") or "").strip()
+        dedup_k = (prof_name.lower(), sni_val.lower())
+        sb_ts = int(sb.get("ts", 0) or 0)
+        sb_hits = int(sb.get("hits", 1) or 1)
+        if dedup_k in sb_dedup:
+            ex = sb_dedup[dedup_k]
+            ex["hits"] += sb_hits
+            if sb_ts > ex["ts"]:
+                ex["ts"] = sb_ts
+                ex["timestamp"] = sb.get("timestamp", "") or ex["timestamp"]
+                ex["dst_ip"] = sb.get("dst_ip", "") or ex["dst_ip"]
+        else:
+            sb_order.append(dedup_k)
+            sb_dedup[dedup_k] = {
+                "hostname": h_disp,
+                "profile": prof_name,
+                "layer": sb.get("layer", "Suricata L7"),
+                "sni": sni_val,
+                "dst_ip": sb.get("dst_ip", ""),
+                "reason": sb.get("reason", ""),
+                "url": sb.get("url", ""),
+                "timestamp": sb.get("timestamp", ""),
+                "ts": sb_ts,
+                "hits": sb_hits
+            }
+    for dk in sb_order[:50]:
+        suricata_blocks_out.append(sb_dedup[dk])
+    suricata_blocks_out.sort(key=lambda x: int(x.get("ts", 0) or 0), reverse=True)
 
     suricata_meta = {
         "enabled": cfg["general"].get("suricata_l7_enabled", "1") == "1",
