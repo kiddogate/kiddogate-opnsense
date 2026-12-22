@@ -323,8 +323,9 @@ def create_pairing_session(
         "used": False,
     }
     _atomic_write_json(session_path, session, mode=0o600)
+    box_b64url = ident["box_pub_b64"].replace("+", "-").replace("/", "_").rstrip("=")
     return {
-        "v": 1,
+        "v": 2,
         "router_id": ident["router_id"],
         "router_sign_pub": ident["sign_pub_b64"],
         "router_box_pub": ident["box_pub_b64"],
@@ -332,8 +333,118 @@ def create_pairing_session(
         "lan_url": lan_url,
         "relay_url": relay_url,
         "fp": fp,
-        "short_uri": f"kiddogate://pair?u={lan_url}&n={nonce}&fp={fp}",
+        "short_uri": f"kiddogate://pair?u={lan_url}&n={nonce}&fp={fp}&b={box_b64url}",
         "expires_at": expires_at,
+    }
+
+
+def _derive_pairing_key(
+    my_box_priv_b64: str,
+    peer_box_pub_b64: str,
+    pairing_nonce: str,
+    phone_id: str,
+) -> bytes:
+    """Derive one-time 32-byte AEAD key for Encrypted LAN Pairing v2."""
+    priv = X25519PrivateKey.from_private_bytes(_b64d(my_box_priv_b64))
+    pub = X25519PublicKey.from_public_bytes(_b64d(peer_box_pub_b64))
+    shared = priv.exchange(pub)
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=pairing_nonce.encode("utf-8"),
+        info=f"kiddogate-pair-v2:{phone_id}".encode("utf-8"),
+    ).derive(shared)
+
+
+def complete_pairing_v2(
+    *,
+    phone_id: str,
+    phone_box_pub: str,
+    nonce_b64: str,
+    ciphertext_b64: str,
+    relay_url: str = DEFAULT_RELAY_URL,
+    identity_path: str = IDENTITY_PATH,
+    session_path: str = PAIRING_SESSION_PATH,
+    phones_path: str = PAIRED_PHONES_PATH,
+    lock_path: str = RELAY_LOCK_PATH,
+) -> Dict[str, Any]:
+    """
+    Decrypt & authenticate an Encrypted LAN Pairing v2 request.
+    The 256-bit QR pairing_nonce is never sent in plaintext over LAN HTTP;
+    failed/tampered probes fail AEAD verification without consuming the active session.
+    """
+    if len(_b64d(phone_box_pub)) != 32:
+        raise ValueError("Invalid X25519 public key length")
+    aead_nonce = _b64d(nonce_b64)
+    if len(aead_nonce) != 12:
+        raise ValueError("Invalid AEAD nonce length")
+    ct = _b64d(ciphertext_b64)
+    if len(ct) < 17:
+        raise ValueError("Invalid ciphertext")
+    uuid.UUID(phone_id)
+
+    os.makedirs(os.path.dirname(lock_path) or "/var/run", exist_ok=True)
+    with open(lock_path, "w") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        session = _read_json(session_path, {})
+        now = int(time.time())
+        expected = str(session.get("pairing_nonce") or "")
+        if not expected or session.get("used") or int(session.get("expires_at") or 0) < now:
+            raise ValueError("Pairing QR code is invalid or expired")
+
+        ident = load_or_create_identity(identity_path)
+        pair_key = _derive_pairing_key(ident["box_priv_b64"], phone_box_pub, expected, phone_id)
+        aad = f"pair2:{phone_id}:{phone_box_pub}".encode("utf-8")
+        try:
+            pt = ChaCha20Poly1305(pair_key).decrypt(aead_nonce, ct, aad)
+            inner = json.loads(pt.decode("utf-8"))
+        except Exception:
+            raise ValueError("Encrypted pairing authentication failed")
+
+        if (
+            not isinstance(inner, dict)
+            or not secrets.compare_digest(expected, str(inner.get("pairing_nonce") or ""))
+            or str(inner.get("phone_id") or "") != phone_id
+            or str(inner.get("phone_box_pub") or "") != phone_box_pub
+        ):
+            raise ValueError("Pairing payload mismatch")
+
+        phone_sign_pub = str(inner.get("phone_sign_pub") or "")
+        if len(_b64d(phone_sign_pub)) != 32:
+            raise ValueError("Invalid Ed25519 public key length")
+
+        # Consume single-use nonce only AFTER full AEAD authentication succeeds
+        session["used"] = True
+        _atomic_write_json(session_path, session, mode=0o600)
+
+        phones = _read_json(phones_path, {})
+        if not isinstance(phones, dict):
+            phones = {}
+
+        clean_label = str(inner.get("label") or "Parent Phone").strip()[:48] or "Parent Phone"
+        phones[phone_id] = {
+            "phone_id": phone_id,
+            "label": clean_label,
+            "sign_pub_b64": phone_sign_pub,
+            "box_pub_b64": phone_box_pub,
+            "platform": str(inner.get("platform") or "")[:16],
+            "push_token": str(inner.get("push_token") or "")[:256],
+            "paired_at": now,
+            "last_seen": now,
+        }
+        _atomic_write_json(phones_path, phones, mode=0o600)
+
+    ack_msg = f"pair2-ack:{ident['router_id']}:{phone_id}:{phone_sign_pub}:{phone_box_pub}:{expected}"
+    pair_sig = sign_ed25519(ident["sign_priv_b64"], ack_msg)
+    return {
+        "result": "ok",
+        "v": 2,
+        "router_id": ident["router_id"],
+        "router_sign_pub": ident["sign_pub_b64"],
+        "router_box_pub": ident["box_pub_b64"],
+        "relay_url": relay_url,
+        "phone_id": phone_id,
+        "pair_sig": pair_sig,
     }
 
 
@@ -1085,16 +1196,25 @@ def _cli_main() -> int:
         if args.complete_pairing:
             raw = sys.stdin.read()
             body = json.loads(raw or "{}")
-            out = complete_pairing(
-                pairing_nonce=str(body.get("pairing_nonce") or ""),
-                phone_id=str(body.get("phone_id") or ""),
-                label=str(body.get("label") or "Parent Phone"),
-                phone_sign_pub=str(body.get("phone_sign_pub") or ""),
-                phone_box_pub=str(body.get("phone_box_pub") or ""),
-                platform=str(body.get("platform") or ""),
-                push_token=str(body.get("push_token") or ""),
-                relay_url=args.relay_url,
-            )
+            if int(body.get("v") or 1) == 2 and body.get("ciphertext"):
+                out = complete_pairing_v2(
+                    phone_id=str(body.get("phone_id") or ""),
+                    phone_box_pub=str(body.get("phone_box_pub") or ""),
+                    nonce_b64=str(body.get("nonce") or ""),
+                    ciphertext_b64=str(body.get("ciphertext") or ""),
+                    relay_url=args.relay_url,
+                )
+            else:
+                out = complete_pairing(
+                    pairing_nonce=str(body.get("pairing_nonce") or ""),
+                    phone_id=str(body.get("phone_id") or ""),
+                    label=str(body.get("label") or "Parent Phone"),
+                    phone_sign_pub=str(body.get("phone_sign_pub") or ""),
+                    phone_box_pub=str(body.get("phone_box_pub") or ""),
+                    platform=str(body.get("platform") or ""),
+                    push_token=str(body.get("push_token") or ""),
+                    relay_url=args.relay_url,
+                )
             print(json.dumps(out))
             return 0
 

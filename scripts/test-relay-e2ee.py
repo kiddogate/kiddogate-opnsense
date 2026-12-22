@@ -5,6 +5,7 @@ Tests Ed25519 + X25519 + HKDF-SHA256 + ChaCha20-Poly1305 round-trip, anti-replay
 tamper detection, single-use pairing nonces, and per-phone revocation.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -217,6 +218,78 @@ class TestRelayE2EE(unittest.TestCase):
         revoked_env = dict(bad_env, phone_id="phone-deleted-99", req_id="revoked-req-1")
         self.assertIsNone(dispatcher.handle_rpc_envelope(revoked_env))
         self.assertEqual(dispatcher.last_error, "phone_revoked")
+
+    def test_encrypted_pairing_v2_and_mitm_rejection(self):
+        qr = relay.create_pairing_session(
+            lan_url="http://192.168.1.1:8088",
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+        )
+        self.assertEqual(qr["v"], 2)
+        self.assertIn("&b=", qr["short_uri"])
+
+        phone = self._make_phone_keys()
+        attacker = self._make_phone_keys()
+
+        # 1. Attacker without QR pairing_nonce fails AEAD and does NOT burn the session!
+        bad_key = relay._derive_pairing_key(attacker["box_priv"], qr["router_box_pub"], "0" * 64, attacker["phone_id"])
+        bad_nonce = os.urandom(12)
+        bad_aad = f"pair2:{attacker['phone_id']}:{attacker['box_pub']}".encode("utf-8")
+        bad_ct = relay.ChaCha20Poly1305(bad_key).encrypt(bad_nonce, b'{"pairing_nonce":"0"}', bad_aad)
+        with self.assertRaises(ValueError):
+            relay.complete_pairing_v2(
+                phone_id=attacker["phone_id"],
+                phone_box_pub=attacker["box_pub"],
+                nonce_b64=relay._b64e(bad_nonce),
+                ciphertext_b64=relay._b64e(bad_ct),
+                identity_path=self.id_path,
+                session_path=self.sess_path,
+                phones_path=self.phones_path,
+                lock_path=self.lock_path,
+            )
+
+        # 2. Legitimate phone encrypts with QR pairing_nonce + router_box_pub -> succeeds!
+        pair_key = relay._derive_pairing_key(phone["box_priv"], qr["router_box_pub"], qr["pairing_nonce"], phone["phone_id"])
+        aead_nonce = os.urandom(12)
+        aad = f"pair2:{phone['phone_id']}:{phone['box_pub']}".encode("utf-8")
+        inner = json.dumps({
+            "pairing_nonce": qr["pairing_nonce"],
+            "phone_id": phone["phone_id"],
+            "phone_sign_pub": phone["sign_pub"],
+            "phone_box_pub": phone["box_pub"],
+            "label": "Parent Pixel",
+            "platform": "android",
+            "push_token": "",
+        }).encode("utf-8")
+        ct = relay.ChaCha20Poly1305(pair_key).encrypt(aead_nonce, inner, aad)
+
+        res = relay.complete_pairing_v2(
+            phone_id=phone["phone_id"],
+            phone_box_pub=phone["box_pub"],
+            nonce_b64=relay._b64e(aead_nonce),
+            ciphertext_b64=relay._b64e(ct),
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+            phones_path=self.phones_path,
+            lock_path=self.lock_path,
+        )
+        self.assertEqual(res["result"], "ok")
+        self.assertEqual(res["v"], 2)
+        ack_msg = f"pair2-ack:{res['router_id']}:{phone['phone_id']}:{phone['sign_pub']}:{phone['box_pub']}:{qr['pairing_nonce']}"
+        self.assertTrue(relay.verify_ed25519(res["router_sign_pub"], res["pair_sig"], ack_msg))
+
+        # 3. Replaying the exact same encrypted v2 request MUST fail (single-use nonce consumed)
+        with self.assertRaises(ValueError):
+            relay.complete_pairing_v2(
+                phone_id=phone["phone_id"],
+                phone_box_pub=phone["box_pub"],
+                nonce_b64=relay._b64e(aead_nonce),
+                ciphertext_b64=relay._b64e(ct),
+                identity_path=self.id_path,
+                session_path=self.sess_path,
+                phones_path=self.phones_path,
+                lock_path=self.lock_path,
+            )
 
 
 if __name__ == "__main__":
