@@ -1196,25 +1196,15 @@ def _cli_main() -> int:
         if args.complete_pairing:
             raw = sys.stdin.read()
             body = json.loads(raw or "{}")
-            if int(body.get("v") or 1) == 2 and body.get("ciphertext"):
-                out = complete_pairing_v2(
-                    phone_id=str(body.get("phone_id") or ""),
-                    phone_box_pub=str(body.get("phone_box_pub") or ""),
-                    nonce_b64=str(body.get("nonce") or ""),
-                    ciphertext_b64=str(body.get("ciphertext") or ""),
-                    relay_url=args.relay_url,
-                )
-            else:
-                out = complete_pairing(
-                    pairing_nonce=str(body.get("pairing_nonce") or ""),
-                    phone_id=str(body.get("phone_id") or ""),
-                    label=str(body.get("label") or "Parent Phone"),
-                    phone_sign_pub=str(body.get("phone_sign_pub") or ""),
-                    phone_box_pub=str(body.get("phone_box_pub") or ""),
-                    platform=str(body.get("platform") or ""),
-                    push_token=str(body.get("push_token") or ""),
-                    relay_url=args.relay_url,
-                )
+            if int(body.get("v") or 0) != 2 or not body.get("ciphertext"):
+                raise ValueError("Encrypted pairing v2 is required (please update the KiddoGate app to 1.0.2+)")
+            out = complete_pairing_v2(
+                phone_id=str(body.get("phone_id") or ""),
+                phone_box_pub=str(body.get("phone_box_pub") or ""),
+                nonce_b64=str(body.get("nonce") or ""),
+                ciphertext_b64=str(body.get("ciphertext") or ""),
+                relay_url=args.relay_url,
+            )
             print(json.dumps(out))
             return 0
 

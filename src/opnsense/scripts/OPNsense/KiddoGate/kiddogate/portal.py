@@ -964,25 +964,15 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
                     if path_l == "/api/complete_pairing":
                         cfg = load_config() if _HOOKS.get("load_config") else {}
                         relay_url = (cfg.get("general", {}).get("remote_relay_url") or kg_relay.DEFAULT_RELAY_URL).strip()
-                        if int(body_json.get("v") or 1) == 2 and body_json.get("ciphertext"):
-                            out_obj = kg_relay.complete_pairing_v2(
-                                phone_id=str(body_json.get("phone_id") or ""),
-                                phone_box_pub=str(body_json.get("phone_box_pub") or ""),
-                                nonce_b64=str(body_json.get("nonce") or ""),
-                                ciphertext_b64=str(body_json.get("ciphertext") or ""),
-                                relay_url=relay_url,
-                            )
-                        else:
-                            out_obj = kg_relay.complete_pairing(
-                                pairing_nonce=str(body_json.get("pairing_nonce") or ""),
-                                phone_id=str(body_json.get("phone_id") or ""),
-                                label=str(body_json.get("label") or "Parent Phone"),
-                                phone_sign_pub=str(body_json.get("phone_sign_pub") or ""),
-                                phone_box_pub=str(body_json.get("phone_box_pub") or ""),
-                                platform=str(body_json.get("platform") or ""),
-                                push_token=str(body_json.get("push_token") or ""),
-                                relay_url=relay_url,
-                            )
+                        if int(body_json.get("v") or 0) != 2 or not body_json.get("ciphertext"):
+                            raise ValueError("Encrypted pairing v2 is required (please update the KiddoGate app to 1.0.2+)")
+                        out_obj = kg_relay.complete_pairing_v2(
+                            phone_id=str(body_json.get("phone_id") or ""),
+                            phone_box_pub=str(body_json.get("phone_box_pub") or ""),
+                            nonce_b64=str(body_json.get("nonce") or ""),
+                            ciphertext_b64=str(body_json.get("ciphertext") or ""),
+                            relay_url=relay_url,
+                        )
                     else:
                         if not hasattr(start_block_portal_server, "_lan_dispatcher"):
                             start_block_portal_server._lan_dispatcher = kg_relay.RelayDispatcher()
