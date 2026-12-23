@@ -3622,12 +3622,57 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
 
             resolved_only, ip_lbl_map = resolve_domains_to_ips(svc_domains, domain_labels)
             state.setdefault("ip_to_domain_map", {}).update(ip_lbl_map)
-            # Merge any active Suricata Layer-7 dynamically discovered blocked IPs for this profile (24h TTL)
+            # Merge any active Suricata Layer-7 dynamically discovered blocked IPs for this profile (24h TTL),
+            # revalidating each entry against the profile's CURRENT active policy so unblocking an app,
+            # category, or domain takes effect immediately instead of lingering for 24 hours.
             now_s = time.time()
             dyn_prof_map = state.get("suricata_dynamic_blocks", {}).get(uid, {})
             dyn_ips: Set[str] = set()
+            active_svcs_l = {s.lower().strip() for s in prof["blocked_services"] if s.strip()}
+            active_cats_l = {c.lower().strip() for c in prof["blocked_categories"] if c.strip()}
+            active_custom_l = {d.lower().strip().lstrip("*.") for d in prof["custom_blocked_domains"] if d.strip()}
+            allow_set_l = {a.lower().strip().lstrip("*.") for a in prof["custom_allowed_domains"] if a.strip()}
+            pr_active = (
+                cfg["general"].get("block_private_relay", "1") == "1"
+                and prof.get("block_private_relay", "1") == "1"
+            )
+            doh_active = cfg["general"].get("block_doh", "1") == "1"
+
+            def _dyn_entry_still_active(meta: Dict) -> bool:
+                if float(meta.get("expires", 0)) <= now_s:
+                    return False
+                sni_l = str(meta.get("sni") or "").lower().strip()
+                if sni_l and allow_set_l:
+                    for al in allow_set_l:
+                        if sni_l == al or sni_l.endswith("." + al):
+                            return False
+                r_l = str(meta.get("reason") or "").lower().strip()
+                if r_l.startswith("app:"):
+                    app_key = r_l[4:].strip()
+                    return app_key in active_svcs_l
+                if r_l.startswith("custom app:"):
+                    app_key = r_l[11:].strip()
+                    return app_key in active_svcs_l
+                if r_l.startswith("category:"):
+                    cat_raw = r_l[9:].strip()
+                    cat_key = re.split(r"[\s/]+", cat_raw)[0] if cat_raw else ""
+                    return cat_key in active_cats_l
+                if r_l.startswith("smart filter:"):
+                    return bool(active_cats_l)
+                if r_l.startswith("custom block"):
+                    if not active_custom_l:
+                        return False
+                    if sni_l and "." in sni_l:
+                        return any(sni_l == cd or sni_l.endswith("." + cd) for cd in active_custom_l)
+                    return True
+                if "private relay" in r_l:
+                    return pr_active
+                if "doh" in r_l:
+                    return doh_active
+                return bool(active_svcs_l or active_cats_l or active_custom_l)
+
             for d_ip, d_meta in list(dyn_prof_map.items()):
-                if float(d_meta.get("expires", 0)) > now_s:
+                if _dyn_entry_still_active(d_meta):
                     dyn_ips.add(d_ip)
                 else:
                     dyn_prof_map.pop(d_ip, None)
