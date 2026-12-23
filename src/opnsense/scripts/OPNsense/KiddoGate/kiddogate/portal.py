@@ -36,9 +36,24 @@ def log_info(msg: str, enabled: bool = True) -> None:
     fn = _HOOKS.get("log_info")
     if fn: fn(msg, enabled)
 
+import contextlib
+
+
 def load_config() -> Dict: return _HOOKS["load_config"]()
 def load_state() -> Dict: return _HOOKS["load_state"]()
 def save_state(st: Dict) -> None: _HOOKS["save_state"](st)
+
+
+@contextlib.contextmanager
+def state_transaction():
+    tx_fn = _HOOKS.get("state_transaction")
+    if tx_fn is not None:
+        with tx_fn() as st:
+            yield st
+        return
+    st = load_state()
+    yield st
+    save_state(st)
 def evaluate_profiles(cfg: Dict, st: Dict, elapsed_sec: int = 0) -> Dict: return _HOOKS["evaluate_profiles"](cfg, st, elapsed_sec=elapsed_sec)
 def append_activity_event(st: Dict, target: str, action: str, details: str, log_enabled: bool = True) -> None:
     _HOOKS["append_activity_event"](st, target, action, details, log_enabled)
@@ -60,16 +75,15 @@ def _is_private_or_loopback_ip(ip_str: str) -> bool:
         return False
 
 
-def load_access_requests() -> List[Dict]:
+_REQUESTS_THREAD_LOCK = threading.Lock()
+
+
+def _read_access_requests_unlocked() -> List[Dict]:
     if not os.path.exists(REQUESTS_FILE_PATH):
         return []
     try:
         with open(REQUESTS_FILE_PATH, "r", encoding="utf-8") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
-            try:
-                data = json.load(f)
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            data = json.load(f)
         if isinstance(data, list):
             return data
     except Exception:
@@ -77,27 +91,37 @@ def load_access_requests() -> List[Dict]:
     return []
 
 
+def _write_access_requests_unlocked(reqs: List[Dict]) -> None:
+    os.makedirs(os.path.dirname(REQUESTS_FILE_PATH), exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(REQUESTS_FILE_PATH), prefix=".pc_req_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tf:
+            json.dump(reqs[-50:], tf, indent=2)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, REQUESTS_FILE_PATH)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def load_access_requests() -> List[Dict]:
+    return _read_access_requests_unlocked()
+
+
 def save_access_requests(reqs: List[Dict]) -> None:
     try:
         os.makedirs(os.path.dirname(REQUESTS_FILE_PATH), exist_ok=True)
         lock_path = REQUESTS_FILE_PATH + ".lock"
-        with open(lock_path, "a+", encoding="utf-8") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            try:
-                fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(REQUESTS_FILE_PATH), prefix=".pc_req_")
+        with _REQUESTS_THREAD_LOCK:
+            with open(lock_path, "a+", encoding="utf-8") as lf:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
                 try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as tf:
-                        json.dump(reqs[-50:], tf, indent=2)
-                    os.chmod(tmp_path, 0o600)
-                    os.replace(tmp_path, REQUESTS_FILE_PATH)
-                except Exception:
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
-                    raise
-            finally:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                    _write_access_requests_unlocked(reqs)
+                finally:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
     except Exception as exc:
         log_info(f"Failed saving access requests: {exc}")
 
@@ -121,15 +145,6 @@ def create_access_request(client_ip: str, profile_uid: str, profile_name: str, d
                           reason_code: str, req_type: str, requested_host: str, note: str,
                           requested_app: str = "") -> Dict:
     now_ts = time.time()
-    reqs = load_access_requests()
-    # Rate-limit: at most 1 pending request per 180 seconds per profile/IP so kids cannot spam
-    for r in reqs:
-        if r.get("status") == "pending" and (r.get("profile_uuid") == profile_uid or r.get("client_ip") == client_ip):
-            age = now_ts - float(r.get("created_ts", 0) or 0)
-            if age < 180:
-                wait_s = max(1, int(180 - age))
-                return {"result": "rate_limited", "message": f"You already sent a request. Please wait {wait_s}s before sending another."}
-
     clean_req_type = req_type if req_type in ("extra_15", "extra_30", "unblock", "unlock_app") else "extra_15"
     clean_app = re.sub(r"[^a-z0-9_-]", "", str(requested_app or "").strip().lower())[:32]
     if clean_req_type == "unlock_app" and not clean_app:
@@ -137,37 +152,55 @@ def create_access_request(client_ip: str, profile_uid: str, profile_name: str, d
     clean_host = re.sub(r"[^a-zA-Z0-9._:-]", "", str(requested_host or "").strip())[:120]
     clean_note = re.sub(r"[\r\n\t]+", " ", str(note or "").strip())[:120]
     req_id = uuid_lib.uuid4().hex[:12]
-    entry = {
-        "id": req_id,
-        "profile_uuid": profile_uid,
-        "profile_name": profile_name or "Managed Child",
-        "device_name": device_name or client_ip,
-        "client_ip": client_ip,
-        "block_reason": reason_code,
-        "request_type": clean_req_type,
-        "requested_app": clean_app,
-        "requested_host": clean_host,
-        "note": clean_note,
-        "status": "pending",
-        "created_ts": int(now_ts),
-        "created_at": datetime.datetime.now().strftime("%H:%M")
-    }
-    reqs.append(entry)
-    save_access_requests(reqs)
+
+    # Atomic read-check-modify-write under cross-process flock (released BEFORE any state/webhook work)
+    os.makedirs(os.path.dirname(REQUESTS_FILE_PATH), exist_ok=True)
+    lock_path = REQUESTS_FILE_PATH + ".lock"
+    with _REQUESTS_THREAD_LOCK:
+        with open(lock_path, "a+", encoding="utf-8") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                reqs = _read_access_requests_unlocked()
+                # Rate-limit: at most 1 pending request per 180 seconds per profile/IP so kids cannot spam
+                for r in reqs:
+                    if r.get("status") == "pending" and (r.get("profile_uuid") == profile_uid or r.get("client_ip") == client_ip):
+                        age = now_ts - float(r.get("created_ts", 0) or 0)
+                        if age < 180:
+                            wait_s = max(1, int(180 - age))
+                            return {"result": "rate_limited", "message": f"You already sent a request. Please wait {wait_s}s before sending another."}
+
+                entry = {
+                    "id": req_id,
+                    "profile_uuid": profile_uid,
+                    "profile_name": profile_name or "Managed Child",
+                    "device_name": device_name or client_ip,
+                    "client_ip": client_ip,
+                    "block_reason": reason_code,
+                    "request_type": clean_req_type,
+                    "requested_app": clean_app,
+                    "requested_host": clean_host,
+                    "note": clean_note,
+                    "status": "pending",
+                    "created_ts": int(now_ts),
+                    "created_at": datetime.datetime.now().strftime("%H:%M")
+                }
+                reqs.append(entry)
+                _write_access_requests_unlocked(reqs)
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
     app_disp = clean_app.capitalize() if clean_app else ""
     try:
-        state = load_state()
-        act_lbl = f"unlock {app_disp}" if (clean_req_type == "unlock_app" and app_disp) else clean_req_type.replace("_", " ")
-        append_activity_event(
-            state,
-            profile_name or device_name or client_ip,
-            "Access Request Sent",
-            f"{device_name or client_ip} requested {act_lbl}"
-            + (f" ({clean_host})" if clean_host and not app_disp else "")
-            + (f": {clean_note}" if clean_note else ""),
-            True
-        )
-        save_state(state)
+        with state_transaction() as state:
+            act_lbl = f"unlock {app_disp}" if (clean_req_type == "unlock_app" and app_disp) else clean_req_type.replace("_", " ")
+            append_activity_event(
+                state,
+                profile_name or device_name or client_ip,
+                "Access Request Sent",
+                f"{device_name or client_ip} requested {act_lbl}"
+                + (f" ({clean_host})" if clean_host and not app_disp else "")
+                + (f": {clean_note}" if clean_note else ""),
+                True
+            )
     except Exception:
         pass
     try:
@@ -197,54 +230,70 @@ def resolve_access_request(req_id: str, action: str) -> Dict:
     if not req_id or action not in ("approve_15", "approve_30", "approve_resume", "dismiss"):
         return {"result": "failed", "reason": "Invalid request ID or action"}
 
-    reqs = load_access_requests()
-    target = None
-    for r in reqs:
-        if r.get("id") == req_id:
-            target = r
-            break
-    if not target:
-        return {"result": "failed", "reason": "Access request not found"}
+    mins = 15 if action == "approve_15" else (30 if action == "approve_30" else 60)
+    new_status = "dismissed" if action == "dismiss" else "approved"
 
-    prof_uid = target.get("profile_uuid", "")
-    prof_name = target.get("profile_name", "Profile")
-    if action == "dismiss":
-        target["status"] = "dismissed"
-        target["resolved_at"] = datetime.datetime.now().strftime("%H:%M")
-        save_access_requests(reqs)
+    # Atomic read-check(pending)-transition-write under cross-process flock (released BEFORE sync/state work)
+    os.makedirs(os.path.dirname(REQUESTS_FILE_PATH), exist_ok=True)
+    lock_path = REQUESTS_FILE_PATH + ".lock"
+    target_snap: Optional[Dict] = None
+    with _REQUESTS_THREAD_LOCK:
+        with open(lock_path, "a+", encoding="utf-8") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                reqs = _read_access_requests_unlocked()
+                target = None
+                for r in reqs:
+                    if r.get("id") == req_id:
+                        target = r
+                        break
+                if not target:
+                    return {"result": "failed", "reason": "Access request not found"}
+                if target.get("status") != "pending":
+                    return {
+                        "result": "failed",
+                        "reason": f"Access request already {target.get('status')}",
+                        "status": target.get("status"),
+                    }
+                target["status"] = new_status
+                if new_status == "approved":
+                    target["granted_minutes"] = mins
+                target["resolved_at"] = datetime.datetime.now().strftime("%H:%M")
+                _write_access_requests_unlocked(reqs)
+                target_snap = dict(target)
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+    if new_status == "dismissed":
         return {"result": "ok", "status": "dismissed"}
 
-    mins = 15 if action == "approve_15" else (30 if action == "approve_30" else 60)
-    state = load_state()
-    req_app = re.sub(r"[^a-z0-9_-]", "", str(target.get("requested_app") or "").strip().lower())
+    prof_uid = (target_snap or {}).get("profile_uuid", "")
+    prof_name = (target_snap or {}).get("profile_name", "Profile")
+    req_app = re.sub(r"[^a-z0-9_-]", "", str((target_snap or {}).get("requested_app") or "").strip().lower())
     if prof_uid:
-        if target.get("request_type") == "unlock_app" and req_app:
-            state.setdefault("temp_app_unlocks", {}).setdefault(prof_uid, {})[req_app] = time.time() + (mins * 60)
-            append_activity_event(
-                state,
-                prof_name,
-                "App Unlock Approved",
-                f"Parent unlocked {req_app.capitalize()} for +{mins}m for {target.get('device_name', prof_name)}.",
-                True
-            )
-        else:
-            state.setdefault("temp_bypass_until", {})[prof_uid] = time.time() + (mins * 60)
-            if action == "approve_resume":
-                clear_expired_pause_in_xml(prof_uid, "paused", "paused_until")
-            append_activity_event(
-                state,
-                prof_name,
-                "Access Request Approved",
-                f"Parent granted +{mins}m temporary access to {target.get('device_name', prof_name)}.",
-                True
-            )
-        save_state(state)
+        if (target_snap or {}).get("request_type") != "unlock_app" and action == "approve_resume":
+            clear_expired_pause_in_xml(prof_uid, "paused", "paused_until")
+        with state_transaction() as state:
+            if (target_snap or {}).get("request_type") == "unlock_app" and req_app:
+                state.setdefault("temp_app_unlocks", {}).setdefault(prof_uid, {})[req_app] = time.time() + (mins * 60)
+                append_activity_event(
+                    state,
+                    prof_name,
+                    "App Unlock Approved",
+                    f"Parent unlocked {req_app.capitalize()} for +{mins}m for {(target_snap or {}).get('device_name', prof_name)}.",
+                    True
+                )
+            else:
+                state.setdefault("temp_bypass_until", {})[prof_uid] = time.time() + (mins * 60)
+                append_activity_event(
+                    state,
+                    prof_name,
+                    "Access Request Approved",
+                    f"Parent granted +{mins}m temporary access to {(target_snap or {}).get('device_name', prof_name)}.",
+                    True
+                )
         run_sync_cycle(elapsed_sec=0)
 
-    target["status"] = "approved"
-    target["granted_minutes"] = mins
-    target["resolved_at"] = datetime.datetime.now().strftime("%H:%M")
-    save_access_requests(reqs)
     return {"result": "ok", "status": "approved", "granted_minutes": mins}
 
 
@@ -950,7 +999,20 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
                     self.end_headers()
                     return
                 try:
-                    clen = min(262144, max(0, int(self.headers.get("Content-Length") or "0")))
+                    raw_clen = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    raw_clen = 0
+                if raw_clen > 262144:
+                    err_body = json.dumps({"error": "Payload too large"}).encode("utf-8")
+                    self.send_response(413)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err_body)))
+                    self._send_sec_headers()
+                    self.end_headers()
+                    self.wfile.write(err_body)
+                    return
+                try:
+                    clen = max(0, raw_clen)
                     raw = self.rfile.read(clen) if clen > 0 else b"{}"
                     body_json = json.loads(raw.decode("utf-8", errors="ignore"))
                     if not isinstance(body_json, dict):
@@ -978,8 +1040,21 @@ def start_block_portal_server(stop_event: threading.Event) -> None:
                             start_block_portal_server._lan_dispatcher = kg_relay.RelayDispatcher()
                         resp_env = start_block_portal_server._lan_dispatcher.handle_rpc_envelope(body_json)
                         if resp_env is None:
-                            status_code = 401
-                            out_obj = {"result": "unauthorized", "message": "Invalid or replayed E2EE envelope"}
+                            err_code = getattr(start_block_portal_server._lan_dispatcher, "last_error", "")
+                            if err_code == "phone_revoked":
+                                status_code = 401
+                                out_obj = {
+                                    "result": "unauthorized",
+                                    "error": "phone_revoked",
+                                    "message": "This phone was revoked from the router",
+                                }
+                            else:
+                                status_code = 400
+                                out_obj = {
+                                    "result": "error",
+                                    "error": err_code or "request_rejected",
+                                    "message": "Invalid or replayed E2EE envelope",
+                                }
                         else:
                             out_obj = resp_env
                 except Exception as exc:

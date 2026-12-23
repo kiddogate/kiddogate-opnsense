@@ -11,6 +11,19 @@ class SettingsController extends ApiMutableModelControllerBase
     protected static $internalModelName = 'kiddogate';
     protected static $internalModelClass = 'OPNsense\KiddoGate\KiddoGate';
 
+    private function getBodyParam(string $key, $default = null)
+    {
+        $json = $this->request->getJsonRawBody(true);
+        if (is_array($json) && array_key_exists($key, $json)) {
+            return $json[$key];
+        }
+        $postVal = $this->request->getPost($key);
+        if ($postVal !== null && $postVal !== '') {
+            return $postVal;
+        }
+        return $default;
+    }
+
     /**
      * Enrich quarantine_default_profile with dynamic dropdown options
      * (Block Internet, Safe Guest, Alert Only, plus all configured child profiles).
@@ -113,8 +126,9 @@ class SettingsController extends ApiMutableModelControllerBase
             $mdl = $this->getModel();
             $node = $mdl->getNodeByReference('profiles.profile.' . $uuid);
             if ($node !== null) {
-                $paused = $this->request->getPost('paused', 'int', null);
-                $duration = $this->request->getPost('duration_minutes', 'int', 0);
+                $pausedRaw = $this->getBodyParam('paused', null);
+                $paused = ($pausedRaw === null) ? null : (int)$pausedRaw;
+                $duration = (int)$this->getBodyParam('duration_minutes', 0);
 
                 if ($paused === null) {
                     $newPaused = ((string)$node->paused === '1') ? '0' : '1';
@@ -157,8 +171,9 @@ class SettingsController extends ApiMutableModelControllerBase
             $mdl = $this->getModel();
             $node = $mdl->getNodeByReference('profiles.profile.' . $uuid);
             if ($node !== null) {
-                $homework = $this->request->getPost('homework_mode', 'int', null);
-                $duration = $this->request->getPost('duration_minutes', 'int', 0);
+                $hwRaw = $this->getBodyParam('homework_mode', null);
+                $homework = ($hwRaw === null) ? null : (int)$hwRaw;
+                $duration = (int)$this->getBodyParam('duration_minutes', 0);
 
                 if ($homework === null) {
                     $newHomework = ((string)$node->homework_mode === '1') ? '0' : '1';
@@ -257,7 +272,29 @@ class SettingsController extends ApiMutableModelControllerBase
 
     public function delDeviceAction($uuid)
     {
-        return $this->delBase('devices.device', $uuid);
+        $removedMacs = [];
+        $mdl = $this->getModel();
+        $node = $mdl->getNodeByReference('devices.device.' . $uuid);
+        if ($node !== null) {
+            $m0 = strtolower(trim((string)$node->mac_address));
+            if (preg_match('/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i', $m0)) {
+                $removedMacs[] = $m0;
+            }
+            foreach (array_filter(array_map('trim', explode(',', (string)$node->mac_history))) as $mh) {
+                $mhL = strtolower($mh);
+                if (preg_match('/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i', $mhL) && !in_array($mhL, $removedMacs, true)) {
+                    $removedMacs[] = $mhL;
+                }
+            }
+        }
+        $res = $this->delBase('devices.device', $uuid);
+        if (($res['result'] ?? '') === 'deleted' && !empty($removedMacs)) {
+            $backend = new Backend();
+            foreach ($removedMacs as $rmMac) {
+                $backend->configdpRun('kiddogate trust_mac', [$rmMac]);
+            }
+        }
+        return $res;
     }
 
     public function toggleDeviceAction($uuid, $enabled = null)
@@ -463,7 +500,7 @@ class SettingsController extends ApiMutableModelControllerBase
         $mdl = $this->getModel();
         $token = trim((string)$mdl->general->mobile_token);
         $pin = trim((string)$mdl->general->mobile_pin);
-        $rotate = $this->request->isPost() && $this->request->getPost('rotate', 'int', 0) === 1;
+        $rotate = $this->request->isPost() && ((int)$this->getBodyParam('rotate', 0) === 1);
         $changed = false;
 
         if (empty($token) || $rotate) {

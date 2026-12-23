@@ -476,6 +476,7 @@ switch ($action) {
                 'auto_track_mac' => (string)$d->auto_track_mac,
                 'is_randomized' => $isRand,
                 'dhcp_reservation' => (string)$d->dhcp_reservation,
+                'count_screen_time' => ((string)$d->count_screen_time !== '') ? (string)$d->count_screen_time : '1',
                 'description' => (string)$d->description
             ];
         }
@@ -634,10 +635,39 @@ switch ($action) {
                 $node->block_private_relay = $jsonBody['block_private_relay'] ? '1' : '0';
             }
             if (isset($jsonBody['blocked_services']) && is_array($jsonBody['blocked_services'])) {
-                $node->blocked_services = implode(',', array_filter(array_map('trim', $jsonBody['blocked_services'])));
+                $allowedSvcs = [
+                    'tiktok','youtube','instagram','snapchat','discord','roblox','fortnite','rockstar',
+                    'steam','twitch','netflix','reddit','facebook','x','characterai','chatgpt',
+                    'whatsapp','telegram','minecraft','playstation','xbox','nintendo','disneyplus',
+                    'primevideo','hulu','max','spotify','pinterest','threads'
+                ];
+                $cleanSvcs = [];
+                foreach ($jsonBody['blocked_services'] as $rawSvc) {
+                    $sv = strtolower(trim((string)$rawSvc));
+                    if ($sv === 'twitter') {
+                        $sv = 'x';
+                    }
+                    if (in_array($sv, $allowedSvcs, true) && !in_array($sv, $cleanSvcs, true)) {
+                        $cleanSvcs[] = $sv;
+                    }
+                }
+                $node->blocked_services = implode(',', $cleanSvcs);
             }
             if (isset($jsonBody['blocked_categories']) && is_array($jsonBody['blocked_categories'])) {
-                $node->blocked_categories = implode(',', array_filter(array_map('trim', $jsonBody['blocked_categories'])));
+                $allowedCats = ['adult','gambling','dating','piracy','social','gaming','video','chat','ai','vpn'];
+                $cleanCats = [];
+                foreach ($jsonBody['blocked_categories'] as $rawCat) {
+                    $cv = strtolower(trim((string)$rawCat));
+                    if ($cv === 'ai_chatbots') {
+                        $cv = 'ai';
+                    } elseif ($cv === 'streaming') {
+                        $cv = 'video';
+                    }
+                    if (in_array($cv, $allowedCats, true) && !in_array($cv, $cleanCats, true)) {
+                        $cleanCats[] = $cv;
+                    }
+                }
+                $node->blocked_categories = implode(',', $cleanCats);
             }
             if (isset($jsonBody['custom_blocked_domains']) && is_array($jsonBody['custom_blocked_domains'])) {
                 $node->custom_blocked_domains = implode(',', array_filter(array_map('trim', $jsonBody['custom_blocked_domains'])));
@@ -716,6 +746,9 @@ switch ($action) {
             $node->tracked_hostname = $rawHost;
             $node->mac_history = implode(',', array_slice($histList, -15));
             $node->dhcp_reservation = $reserve;
+            if (isset($jsonBody['count_screen_time'])) {
+                $node->count_screen_time = $jsonBody['count_screen_time'] ? '1' : '0';
+            }
             $mdl->serializeToConfig();
             Config::getInstance()->save();
             if ($reserve === '1' && pcValidMac($mac) && pcValidIpv4($ip)) {
@@ -772,9 +805,29 @@ switch ($action) {
 
     case 'delete_device':
         $uuid = trim($jsonBody['uuid'] ?? '');
+        $removedMacs = [];
+        if (!empty($uuid)) {
+            $delNode = $mdl->getNodeByReference('devices.device.' . $uuid);
+            if ($delNode !== null) {
+                $m0 = strtolower(trim((string)$delNode->mac_address));
+                if (pcValidMac($m0)) {
+                    $removedMacs[] = $m0;
+                }
+                foreach (parseCsvList($delNode->mac_history) as $mh) {
+                    $mhL = strtolower(trim($mh));
+                    if (pcValidMac($mhL) && !in_array($mhL, $removedMacs, true)) {
+                        $removedMacs[] = $mhL;
+                    }
+                }
+            }
+        }
         if (!empty($uuid) && $mdl->devices->device->del($uuid)) {
             $mdl->serializeToConfig();
             Config::getInstance()->save();
+            // Return removed device's MAC(s) to the trusted LAN pool so it doesn't trigger a New Device alert or quarantine
+            foreach ($removedMacs as $rmMac) {
+                $backend->configdpRun('kiddogate trust_mac', [$rmMac]);
+            }
             $backend->configdRun('kiddogate sync');
             echo json_encode(['result' => 'ok']);
         } else {
@@ -793,6 +846,9 @@ switch ($action) {
             if (isset($jsonBody['enabled'])) {
                 $node->enabled = $jsonBody['enabled'] ? '1' : '0';
             }
+            if (isset($jsonBody['count_screen_time'])) {
+                $node->count_screen_time = $jsonBody['count_screen_time'] ? '1' : '0';
+            }
             $mdl->serializeToConfig();
             Config::getInstance()->save();
             $backend->configdRun('kiddogate sync', true);
@@ -800,7 +856,8 @@ switch ($action) {
                 'result' => 'ok',
                 'uuid' => $uuid,
                 'enabled' => (string)$node->enabled,
-                'paused' => (string)$node->paused
+                'paused' => (string)$node->paused,
+                'count_screen_time' => ((string)$node->count_screen_time !== '') ? (string)$node->count_screen_time : '1'
             ]);
         } else {
             echo json_encode(['result' => 'failed']);

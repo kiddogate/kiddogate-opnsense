@@ -12,6 +12,12 @@
         <help>Immediately block internet access on this individual device while leaving the child's other devices online.</help>
     </field>
     <field>
+        <id>device.count_screen_time</id>
+        <label>Count Toward Profile Screen Time</label>
+        <type>checkbox</type>
+        <help>Uncheck for always-on background devices (like Amazon Echo, smart speakers, or shared TVs) so they don't inflate the child's daily screen time.</help>
+    </field>
+    <field>
         <id>device.name</id>
         <label>Device Name</label>
         <type>text</type>

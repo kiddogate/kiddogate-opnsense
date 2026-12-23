@@ -246,6 +246,7 @@ def load_config(xml_path: str = CONFIG_XML_PATH) -> Dict:
                     "mac_history": [m.lower() for m in parse_csv(dev.findtext("mac_history") or "")],
                     "auto_track_mac": (dev.findtext("auto_track_mac") or "1").strip(),
                     "dhcp_reservation": (dev.findtext("dhcp_reservation") or "1").strip(),
+                    "count_screen_time": (dev.findtext("count_screen_time") or "1").strip(),
                     "description": (dev.findtext("description") or "").strip()
                 }
 
@@ -333,6 +334,9 @@ def load_state() -> Dict:
         "date": today,
         "quota_usage_seconds": {},
         "device_usage_seconds": {},
+        "hourly_usage_seconds": {},
+        "app_active_seconds": {},
+        "suricata_app_last_seen": {},
         "app_quota_usage_seconds": {},
         "app_last_seen": {},
         "bonus_minutes": {},
@@ -373,6 +377,11 @@ def load_state() -> Dict:
             data["date"] = today
             data["quota_usage_seconds"] = {}
             data["device_usage_seconds"] = {}
+            data["hourly_usage_seconds"] = {}
+            data["app_active_seconds"] = {}
+            data["suricata_app_last_seen"] = {}
+            data["suricata_app_bandwidth"] = {}
+            data["suricata_app_usage"] = {}
             data["app_quota_usage_seconds"] = {}
             data["app_last_seen"] = {}
             data["bonus_minutes"] = {}
@@ -578,28 +587,92 @@ def update_asn_prefixes_from_bgp(state: Dict = None) -> Dict:
     }
 
 
-def save_state(state: Dict) -> None:
+import contextlib
+
+_STATE_RLOCK = threading.RLock()
+_STATE_LOCK_DEPTH = 0
+_STATE_LOCK_FD = None
+_STATE_TX_OBJ = None
+
+
+def _write_state_atomic(state: Dict) -> None:
+    state_dir = os.path.dirname(STATE_FILE_PATH) or "/var/db"
+    os.makedirs(state_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".pc_state_", suffix=".tmp", dir=state_dir)
     try:
-        state_dir = os.path.dirname(STATE_FILE_PATH) or "/var/db"
-        os.makedirs(state_dir, exist_ok=True)
-        lock_path = "/var/run/kiddogate_state.lock"
-        with open(lock_path, "w") as lf:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            fd, tmp_path = tempfile.mkstemp(prefix=".pc_state_", suffix=".tmp", dir=state_dir)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, STATE_FILE_PATH)
+    except Exception:
+        if os.path.exists(tmp_path):
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(state, f, indent=2)
-                os.chmod(tmp_path, 0o600)
-                os.replace(tmp_path, STATE_FILE_PATH)
+                os.remove(tmp_path)
             except Exception:
-                if os.path.exists(tmp_path):
+                pass
+        raise
+
+
+@contextlib.contextmanager
+def state_transaction():
+    """
+    Process-safe (fcntl.flock) + thread-reentrant (threading.RLock) read-modify-write
+    transaction for STATE_FILE_PATH. Nested calls share the same dict and commit atomically
+    once on the outermost exit. Never run external subprocesses while holding this lock.
+    """
+    global _STATE_LOCK_DEPTH, _STATE_LOCK_FD, _STATE_TX_OBJ
+    lock_path = STATE_FILE_PATH + ".lock"
+    with _STATE_RLOCK:
+        is_outer = (_STATE_LOCK_DEPTH == 0)
+        try:
+            if is_outer:
+                os.makedirs(os.path.dirname(lock_path) or "/var/db", exist_ok=True)
+                _STATE_LOCK_FD = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(_STATE_LOCK_FD, fcntl.LOCK_EX)
+                _STATE_TX_OBJ = load_state()
+            _STATE_LOCK_DEPTH += 1
+            yield _STATE_TX_OBJ
+            if is_outer and _STATE_TX_OBJ is not None:
+                _write_state_atomic(_STATE_TX_OBJ)
+        finally:
+            if _STATE_LOCK_DEPTH > 0:
+                _STATE_LOCK_DEPTH -= 1
+            if is_outer:
+                _STATE_TX_OBJ = None
+                if _STATE_LOCK_FD is not None:
                     try:
-                        os.remove(tmp_path)
+                        fcntl.flock(_STATE_LOCK_FD, fcntl.LOCK_UN)
                     except Exception:
                         pass
-                raise
+                    try:
+                        os.close(_STATE_LOCK_FD)
+                    except Exception:
+                        pass
+                    _STATE_LOCK_FD = None
+
+
+def save_state(state: Dict) -> None:
+    global _STATE_LOCK_DEPTH
+    try:
+        with _STATE_RLOCK:
+            if _STATE_LOCK_DEPTH > 0:
+                _write_state_atomic(state)
+                return
+            lock_path = STATE_FILE_PATH + ".lock"
+            os.makedirs(os.path.dirname(lock_path) or "/var/db", exist_ok=True)
+            lfd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(lfd, fcntl.LOCK_EX)
+                _write_state_atomic(state)
             finally:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                try:
+                    fcntl.flock(lfd, fcntl.LOCK_UN)
+                except Exception:
+                    pass
+                try:
+                    os.close(lfd)
+                except Exception:
+                    pass
     except Exception as exc:
         log_info(f"Failed saving state file: {exc}")
 
@@ -1978,7 +2051,7 @@ def get_active_pf_ips(state: Dict = None, elapsed_sec: int = 30) -> Set[str]:
     (Apple APNs 5223, Google FCM 5228, NTP 123, DNS 53, mDNS 5353, SSDP 1900, IPsec/Wi-Fi Calling 4500).
     """
     IDLE_KEEPALIVE_PORTS = {53, 123, 1900, 4500, 5223, 5228, 5229, 5230, 5353}
-    MIN_ACTIVE_BYTES_PER_TICK = 15360  # 15 KB per sync interval filters out standby heartbeats (~1-2 KB/min)
+    MIN_ACTIVE_BYTES_PER_TICK = 65536  # 64 KB per sync interval filters out standby heartbeats & background sync
 
     active_ips: Set[str] = set()
     cur_state_bytes: Dict[str, int] = {}
@@ -2268,7 +2341,7 @@ def heal_device_mac_in_xml(dev_uuid: str, new_mac: str, new_ip: str, old_mac: st
         log_info(f"Failed healing rotated MAC for device {dev_uuid}: {exc}")
 
 
-def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str, Dict]:
+def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0, allow_side_effects: bool = False) -> Dict[str, Dict]:
     """
     Evaluate devices, schedules, pause timers, homework mode, randomized-MAC auto-tracking & quarantine,
     and screen-time quotas.
@@ -2448,6 +2521,7 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                 "ipv6s": dev_v6s,
                 "mac": mac,
                 "paused": dev.get("paused", "0"),
+                "count_screen_time": dev.get("count_screen_time", "1"),
                 "tracked_hostname": tracked_host,
                 "is_randomized": is_randomized_mac(mac) if mac else False
             })
@@ -2517,8 +2591,8 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
         else:
             mode_desc = "unassigned (not blocked)"
 
-        # Push 1 instant alert per newly seen unknown MAC (24h cooldown), whether Quarantine is ON or OFF
-        if now_q_ts - float(q_notified.get(a_mac, 0)) > 86400:
+        # Push 1 instant alert per newly seen unknown MAC (24h cooldown), ONLY during sync cycles that persist state!
+        if allow_side_effects and now_q_ts - float(q_notified.get(a_mac, 0)) > 86400:
             q_notified[a_mac] = int(now_q_ts)
             is_alert_only = (not quarantine_enabled) or (q_prof_uid == "__alert_only__")
             append_activity_event(
@@ -2680,12 +2754,20 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
         base_quota_min = prof.get("weekend_quota_minutes", 0) if (is_weekend and prof.get("weekend_quota_minutes", 0) > 0) else prof["daily_quota_minutes"]
         effective_quota_min = base_quota_min + bonus_min if base_quota_min > 0 else 0
 
-        is_profile_active_on_network = any(ip in active_pf_ips for ip in device_ips)
+        counted_device_ips = sorted({
+            x for d in devices
+            if d.get("count_screen_time", "1") == "1" and d.get("paused") != "1"
+            for x in d.get("ips", [d["ip"]]) if x
+        })
+        is_profile_active_on_network = any(ip in active_pf_ips for ip in counted_device_ips)
         dev_usage_map = state.setdefault("device_usage_seconds", {})
+        hourly_map = state.setdefault("hourly_usage_seconds", {}).setdefault(uid, {})
         if elapsed_sec > 0 and prof["enabled"] == "1" and not paused and not active_block_sched:
             if is_profile_active_on_network:
                 used_sec += elapsed_sec
                 state["quota_usage_seconds"][uid] = used_sec
+                hr_key = str(now.hour)
+                hourly_map[hr_key] = min(3600, int(hourly_map.get(hr_key, 0)) + elapsed_sec)
             for dobj in devices:
                 d_uuid = dobj.get("uuid", "")
                 if not d_uuid or dobj.get("paused") == "1":
@@ -2693,6 +2775,15 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0) -> Dict[str,
                 d_ips = dobj.get("ips") or ([dobj.get("ip")] if dobj.get("ip") else [])
                 if any(dip in active_pf_ips for dip in d_ips):
                     dev_usage_map[d_uuid] = int(dev_usage_map.get(d_uuid, 0)) + elapsed_sec
+            # Track active minutes per friendly app/domain seen in Suricata flows within the last 90s
+            suri_seen = (state.get("suricata_app_last_seen") or {}).get(prof["name"], {})
+            if suri_seen:
+                app_act_bucket = state.setdefault("app_active_seconds", {}).setdefault(prof["name"], {})
+                for s_dom, s_ts in list(suri_seen.items()):
+                    if (now_ts - float(s_ts or 0)) <= 90:
+                        app_act_bucket[s_dom] = int(app_act_bucket.get(s_dom, 0)) + elapsed_sec
+                    elif (now_ts - float(s_ts or 0)) > 600:
+                        suri_seen.pop(s_dom, None)
         arp_ips_set = set(arp_map.values())
         for dobj in devices:
             d_uuid = dobj.get("uuid", "")
@@ -3604,42 +3695,23 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
         prev_divert_ips = set(state.get("divert_ips", []))
         divert_ips = sorted(all_managed_ips - blocked_profile_ips) if divert_active else []
         _sync_pf_table("kg_divert_devs", divert_ips)
-        divert_rule_text = (
-            'pass in quick inet from <kg_divert_devs> to !<kg_local_ips> divert-to 127.0.0.1 port 8000 keep state label "KG:Suricata:DivertIPS"\n'
-            if divert_ips else ""
-        )
-        divert_hash = hashlib.sha256(divert_rule_text.encode("utf-8")).hexdigest()
-        # Self-heal if router rebooted or OPNsense filter reload flushed dynamic sub-anchor in RAM
-        divert_needs_reload = state.get("pf_divert_hash") != divert_hash
-        if not divert_needs_reload and divert_rule_text:
-            chk_div = subprocess.run(
-                ["/sbin/pfctl", "-a", "kiddogate_divert/rules", "-sr"],
-                capture_output=True, text=True, check=False
-            )
-            if "divert-to" not in (chk_div.stdout or ""):
-                divert_needs_reload = True
-        if divert_needs_reload:
-            if divert_rule_text:
-                div_res = subprocess.run(
-                    ["/sbin/pfctl", "-a", "kiddogate_divert/rules", "-f", "-"],
-                    input=divert_rule_text.encode("utf-8"),
-                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-            else:
-                div_res = subprocess.run(
-                    ["/sbin/pfctl", "-a", "kiddogate_divert/rules", "-F", "all"],
-                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-            if div_res.returncode == 0:
-                state["pf_divert_hash"] = divert_hash
+        # Flush legacy kiddogate_divert/rules anchor (divert-to 8000 now lives at the VERY END of kiddogate/rules
+        # strictly AFTER all KiddoGate block rules so pass-quick can never preempt <kg_dst_N> or QUIC drops!)
+        if state.get("pf_divert_hash"):
+            subprocess.run(["/sbin/pfctl", "-a", "kiddogate_divert/rules", "-F", "all"],
+                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            state["pf_divert_hash"] = ""
         # If Divert IPS was just disabled (mode switched to IDS, or Suricata stopped), clear stale
         # diverted states so devices immediately resume direct routing without hanging!
         removed_divert_ips = prev_divert_ips - set(divert_ips)
         for old_dip in removed_divert_ips:
             subprocess.run(["/sbin/pfctl", "-k", old_dip], check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["/sbin/pfctl", "-k", "0.0.0.0/0", "-k", old_dip], check=False,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         state["divert_ips"] = divert_ips
     except Exception as exc:
+        divert_ips = []
         log_info(f"Failed updating kiddogate pf tables: {exc}")
 
     # Block DoT (TCP/UDP 853) and known public DNS/DoH resolvers (ports 443, 853) for all managed child devices.
@@ -3658,10 +3730,20 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
     # so we do NOT duplicate them inside `kiddogate/rules` anchor (avoids anchor-vs-pass ordering conflicts and
     # makes Pause/Resume a single instant pfctl table swap without reloading the anchor!).
 
+    # Append Suricata Divert (IPS) LAST inside kiddogate/rules — strictly AFTER every block rule
+    # (<kg_dst_N>, QUIC UDP/443, VPN ports, DoT/DoH) so `pass in quick` can never bypass blocks!
+    if divert_ips:
+        pf_lines.append('pass in quick inet from <kg_divert_devs> to !<kg_local_ips> divert-to 127.0.0.1 port 8000 keep state label "KG:Suricata:DivertIPS"')
+
     rules_text = "\n".join(pf_lines) + "\n"
     rules_hash = hashlib.sha256(rules_text.encode("utf-8")).hexdigest()
     prev_rules_hash = state.get("pf_rules_hash", "")
-    if rules_hash != prev_rules_hash:
+    anchor_needs_reload = (rules_hash != prev_rules_hash)
+    if not anchor_needs_reload and pf_lines:
+        chk_anc = subprocess.run(["/sbin/pfctl", "-a", PF_ANCHOR_NAME, "-sr"], capture_output=True, text=True, check=False)
+        if not (chk_anc.stdout or "").strip():
+            anchor_needs_reload = True
+    if anchor_needs_reload:
         try:
             subprocess.run(["/sbin/pfctl", "-a", PF_ANCHOR_NAME, "-f", "-"], input=rules_text, text=True, check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -3693,8 +3775,32 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
     just_unblocked_ips = prev_blocked_ips - blocked_profile_ips
     state["blocked_ips"] = sorted(blocked_profile_ips)
 
+    # Also kill existing pf states ONCE when a profile's blocked apps/categories/domains change
+    # (e.g., parent just blocked YouTube/TikTok or turned on Homework Mode), otherwise existing
+    # long-lived HTTP/2 & QUIC sockets stay ESTABLISHED in pf's state table and bypass <kg_dst_N>!
+    prev_app_hashes = state.get("profile_app_policy_hash") or {}
+    new_app_hashes: Dict[str, str] = {}
+    app_policy_changed_ips: Set[str] = set()
+    for uid, prof in evaluated.items():
+        if prof.get("enabled") != "1":
+            continue
+        sig_str = json.dumps({
+            "s": sorted(prof.get("blocked_services") or []),
+            "c": sorted(prof.get("blocked_categories") or []),
+            "b": sorted(prof.get("custom_blocked_domains") or []),
+            "h": bool(prof.get("homework_active", False)),
+        }, sort_keys=True)
+        h_val = hashlib.sha256(sig_str.encode("utf-8")).hexdigest()[:16]
+        new_app_hashes[uid] = h_val
+        if uid in prev_app_hashes and prev_app_hashes[uid] != h_val:
+            if prof.get("blocked_services") or prof.get("blocked_categories") or prof.get("custom_blocked_domains") or prof.get("homework_active"):
+                app_policy_changed_ips.update(prof.get("device_ips") or [])
+        elif newly_managed_ips and (prof.get("blocked_services") or prof.get("blocked_categories") or prof.get("custom_blocked_domains") or prof.get("homework_active")):
+            app_policy_changed_ips.update(newly_managed_ips & set(prof.get("device_ips") or []))
+    state["profile_app_policy_hash"] = new_app_hashes
+
     if cfg["general"]["kill_states_on_block"] == "1":
-        for ip in sorted(just_blocked_ips):
+        for ip in sorted(just_blocked_ips | app_policy_changed_ips):
             try:
                 ipaddress.IPv4Address(ip)
             except Exception:
@@ -4545,6 +4651,8 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                         if mapped_dom:
                             bw_bucket = app_bw.setdefault(pol["profile_name"], {})
                             bw_bucket[mapped_dom] = int(bw_bucket.get(mapped_dom, 0)) + total_bytes
+                            if total_bytes >= 32768:
+                                state.setdefault("suricata_app_last_seen", {}).setdefault(pol["profile_name"], {})[mapped_dom] = int(now_ts)
                             # Keep app_last_seen fresh for long-lived video/gaming streams (>50 KB)
                             if total_bytes >= 51200:
                                 for svc_k, svc_meta in BUILTIN_SERVICES.items():
@@ -4607,7 +4715,13 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                     sig = (al_obj.get("signature") or "").strip()
                     sig_l = sig.lower()
                     sev = int(al_obj.get("severity") or 3)
-                    if pol["block_vpn"] and any(k in sig_l for k in ("openvpn", "wireguard", "psiphon", "ultrasurf", "tor ", "socks", "shadowsocks", "v2ray", "vpn")):
+                    al_sni = ((ev.get("tls") or {}).get("sni") or (ev.get("quic") or {}).get("sni") or (ev.get("http") or {}).get("hostname") or "").strip()
+                    if al_sni:
+                        matched_reason = match_sni_policy(al_sni, pol)
+                        if matched_reason:
+                            matched_sni = al_sni.lower()
+                            layer_label = "TLS/QUIC Alert SNI"
+                    if not matched_reason and pol["block_vpn"] and any(k in sig_l for k in ("openvpn", "wireguard", "psiphon", "ultrasurf", "tor ", "socks", "shadowsocks", "v2ray", "vpn")):
                         matched_reason = "Category: VPN / Proxy"
                         matched_sni = sig[:70]
                         layer_label = "Suricata Protocol Alert"
@@ -4930,7 +5044,7 @@ def run_sync_cycle(elapsed_sec: int = 0) -> Dict:
     try:
         cfg = load_config()
         state = load_state()
-        evaluated = evaluate_profiles(cfg, state, elapsed_sec=elapsed_sec)
+        evaluated = evaluate_profiles(cfg, state, elapsed_sec=elapsed_sec, allow_side_effects=True)
         ids_restart_conf = sync_suricata_opnsense_conf(cfg, state)
         ids_restart_rules = sync_suricata_rules(cfg, evaluated, state)
         if ids_restart_conf or ids_restart_rules:
@@ -4942,7 +5056,44 @@ def run_sync_cycle(elapsed_sec: int = 0) -> Dict:
             check_high_priority_dns_block_pushes(cfg, evaluated, state)
         sync_pf_firewall(cfg, evaluated, state)
         sync_unbound_dns(cfg, evaluated, state)
-        save_state(state)
+        # Merge any concurrent external mutations (bonus_minutes, temp_bypass_until, temp_app_unlocks)
+        # under the cross-process state transaction lock so concurrent CLI/portal writes are never lost!
+        with state_transaction() as disk_st:
+            for k_merge in ("bonus_minutes", "temp_bypass_until"):
+                cur_m = disk_st.get(k_merge)
+                if isinstance(cur_m, dict):
+                    tgt_m = state.setdefault(k_merge, {})
+                    for mk, mv in cur_m.items():
+                        if mk not in tgt_m or float(mv or 0) > float(tgt_m.get(mk) or 0):
+                            tgt_m[mk] = mv
+            cur_u = disk_st.get("temp_app_unlocks")
+            if isinstance(cur_u, dict):
+                tgt_u = state.setdefault("temp_app_unlocks", {})
+                for p_k, app_m in cur_u.items():
+                    if isinstance(app_m, dict):
+                        p_tgt = tgt_u.setdefault(p_k, {})
+                        for a_k, a_exp in app_m.items():
+                            if a_k not in p_tgt or float(a_exp or 0) > float(p_tgt.get(a_k) or 0):
+                                p_tgt[a_k] = a_exp
+            # Preserve any concurrent activity_events appended while sync was running
+            disk_evs = disk_st.get("activity_events")
+            if isinstance(disk_evs, list) and disk_evs:
+                cur_evs = state.get("activity_events") or []
+                seen_ev = {
+                    (e.get("timestamp"), e.get("profile"), e.get("type"), e.get("detail"))
+                    for e in cur_evs if isinstance(e, dict)
+                }
+                merged_evs = list(cur_evs)
+                for de in disk_evs:
+                    if isinstance(de, dict):
+                        ek = (de.get("timestamp"), de.get("profile"), de.get("type"), de.get("detail"))
+                        if ek not in seen_ev:
+                            seen_ev.add(ek)
+                            merged_evs.append(de)
+                merged_evs.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+                state["activity_events"] = merged_evs[:150]
+            disk_st.clear()
+            disk_st.update(state)
         return {
             "status": "running" if cfg["general"]["enabled"] == "1" else "disabled",
             "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -4958,51 +5109,51 @@ def run_sync_cycle(elapsed_sec: int = 0) -> Dict:
 
 
 def adjust_quota(profile_uuid: str, reset: int, bonus_minutes: int) -> Dict:
-    state = load_state()
-    if reset:
-        state.setdefault("quota_usage_seconds", {})[profile_uuid] = 0
-        state.setdefault("app_quota_usage_seconds", {})[profile_uuid] = {}
-        state.setdefault("bonus_minutes", {})[profile_uuid] = 0
-        state.setdefault("temp_bypass_until", {}).pop(profile_uuid, None)
-    if bonus_minutes != 0:
-        curr_bonus = int(state.setdefault("bonus_minutes", {}).get(profile_uuid, 0))
-        state["bonus_minutes"][profile_uuid] = max(0, curr_bonus + bonus_minutes)
-        if bonus_minutes > 0:
-            last_st = str(state.get("last_effective_state", {}).get(profile_uuid, "")).lower()
-            bypass_map = state.setdefault("temp_bypass_until", {})
-            now_ts = time.time()
-            cur_bypass = float(bypass_map.get(profile_uuid, 0) or 0)
-            if last_st in ("bedtime", "paused") or cur_bypass > now_ts:
-                base_ts = cur_bypass if cur_bypass > now_ts else now_ts
-                bypass_map[profile_uuid] = base_ts + (bonus_minutes * 60)
-    save_state(state)
+    with state_transaction() as state:
+        if reset:
+            state.setdefault("quota_usage_seconds", {})[profile_uuid] = 0
+            state.setdefault("app_quota_usage_seconds", {})[profile_uuid] = {}
+            state.setdefault("bonus_minutes", {})[profile_uuid] = 0
+            state.setdefault("temp_bypass_until", {}).pop(profile_uuid, None)
+        if bonus_minutes != 0:
+            curr_bonus = int(state.setdefault("bonus_minutes", {}).get(profile_uuid, 0))
+            state["bonus_minutes"][profile_uuid] = max(0, curr_bonus + bonus_minutes)
+            if bonus_minutes > 0:
+                last_st = str(state.get("last_effective_state", {}).get(profile_uuid, "")).lower()
+                bypass_map = state.setdefault("temp_bypass_until", {})
+                now_ts = time.time()
+                cur_bypass = float(bypass_map.get(profile_uuid, 0) or 0)
+                if last_st in ("bedtime", "paused") or cur_bypass > now_ts:
+                    base_ts = cur_bypass if cur_bypass > now_ts else now_ts
+                    bypass_map[profile_uuid] = base_ts + (bonus_minutes * 60)
+        used_out = state["quota_usage_seconds"].get(profile_uuid, 0)
+        bonus_out = state["bonus_minutes"].get(profile_uuid, 0)
     run_sync_cycle(elapsed_sec=0)
     return {
         "result": "ok",
         "uuid": profile_uuid,
-        "used_seconds": state["quota_usage_seconds"].get(profile_uuid, 0),
-        "bonus_minutes": state["bonus_minutes"].get(profile_uuid, 0)
+        "used_seconds": used_out,
+        "bonus_minutes": bonus_out
     }
 
 
 def unlock_app(profile_uuid: str, app_id: str, duration_minutes: int) -> Dict:
     """Temporarily unlock a blocked app for a child profile for `duration_minutes` (0 = relock immediately)."""
-    state = load_state()
     app_l = (app_id or "").strip().lower()
     if not profile_uuid or not app_l:
         return {"result": "failed"}
-    unlocks = state.setdefault("temp_app_unlocks", {}).setdefault(profile_uuid, {})
-    if duration_minutes > 0:
-        exp_ts = time.time() + (duration_minutes * 60)
-        unlocks[app_l] = exp_ts
-        until_str = datetime.datetime.fromtimestamp(exp_ts).strftime("%H:%M")
-        append_activity_event(state, profile_uuid[:8], "App Reward Pass", f"Temporarily unlocked '{app_l}' for {duration_minutes} min (until {until_str})")
-    else:
-        unlocks.pop(app_l, None)
-        until_str = ""
-        append_activity_event(state, profile_uuid[:8], "App Relocked", f"Ended temporary unlock for '{app_l}'")
-    state["dns_hash"] = ""
-    save_state(state)
+    with state_transaction() as state:
+        unlocks = state.setdefault("temp_app_unlocks", {}).setdefault(profile_uuid, {})
+        if duration_minutes > 0:
+            exp_ts = time.time() + (duration_minutes * 60)
+            unlocks[app_l] = exp_ts
+            until_str = datetime.datetime.fromtimestamp(exp_ts).strftime("%H:%M")
+            append_activity_event(state, profile_uuid[:8], "App Reward Pass", f"Temporarily unlocked '{app_l}' for {duration_minutes} min (until {until_str})")
+        else:
+            unlocks.pop(app_l, None)
+            until_str = ""
+            append_activity_event(state, profile_uuid[:8], "App Relocked", f"Ended temporary unlock for '{app_l}'")
+        state["dns_hash"] = ""
     run_sync_cycle(elapsed_sec=0)
     return {"result": "ok", "uuid": profile_uuid, "app": app_l, "until": until_str}
 
@@ -5211,17 +5362,16 @@ def relink_rotated_device(dev_uuid: str, new_mac: str, new_ip: str) -> Dict:
         dev.get("dhcp_reservation") == "1",
         dev.get("name", "Device")
     )
-    state = load_state()
-    append_activity_event(
-        state,
-        dev.get("name", "Device"),
-        "Relinked Rotated MAC (Suricata L7)",
-        f"Relinked {dev.get('name', 'Device')} from {old_mac} -> {new_mac_c} ({new_ip_c})",
-        True
-    )
-    state["pf_rules_hash"] = ""
-    state["dns_hash"] = ""
-    save_state(state)
+    with state_transaction() as state:
+        append_activity_event(
+            state,
+            dev.get("name", "Device"),
+            "Relinked Rotated MAC (Suricata L7)",
+            f"Relinked {dev.get('name', 'Device')} from {old_mac} -> {new_mac_c} ({new_ip_c})",
+            True
+        )
+        state["pf_rules_hash"] = ""
+        state["dns_hash"] = ""
     run_sync_cycle(elapsed_sec=0)
     return {"result": "ok", "uuid": dev_uuid, "mac": new_mac_c, "ip": new_ip_c}
 
@@ -5234,16 +5384,20 @@ def clear_logs_and_counters() -> Dict:
     for tbl in all_tables:
         subprocess.run(["/sbin/pfctl", "-t", tbl, "-T", "zero"], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    state = load_state()
-    state["activity_events"] = []
-    state["suricata_l7_blocks"] = []
-    state["suspicious_domains"] = []
-    state["suricata_dynamic_blocks"] = {}
-    state["quota_usage_seconds"] = {}
-    state["device_usage_seconds"] = {}
-    state["app_quota_usage_seconds"] = {}
-    state["pf_rules_hash"] = ""
-    save_state(state)
+    with state_transaction() as state:
+        state["activity_events"] = []
+        state["suricata_l7_blocks"] = []
+        state["suspicious_domains"] = []
+        state["suricata_dynamic_blocks"] = {}
+        state["quota_usage_seconds"] = {}
+        state["device_usage_seconds"] = {}
+        state["hourly_usage_seconds"] = {}
+        state["app_active_seconds"] = {}
+        state["suricata_app_last_seen"] = {}
+        state["suricata_app_bandwidth"] = {}
+        state["suricata_app_usage"] = {}
+        state["app_quota_usage_seconds"] = {}
+        state["pf_rules_hash"] = ""
     # Reload anchor rules so anchor packet counters also reset cleanly to 0
     run_sync_cycle(elapsed_sec=0)
     return {"result": "ok"}
@@ -5494,6 +5648,7 @@ def _init_portal_hooks() -> None:
         "load_config": load_config,
         "load_state": load_state,
         "save_state": save_state,
+        "state_transaction": state_transaction,
         "evaluate_profiles": evaluate_profiles,
         "append_activity_event": append_activity_event,
         "clear_expired_pause_in_xml": clear_expired_pause_in_xml,
@@ -5577,6 +5732,7 @@ def run_daemon(pidfile: str) -> None:
                     "ip_address": d_obj.get("ip_address", ""),
                     "mac_address": d_obj.get("mac_address", ""),
                     "tracked_hostname": d_obj.get("tracked_hostname", ""),
+                    "count_screen_time": d_obj.get("count_screen_time", "1"),
                 })
             sched_list = []
             for s_uid, s_obj in cfg_f.get("schedules", {}).items():
@@ -5715,11 +5871,14 @@ def get_activity_logs_payload() -> Dict:
                 "days": d_days
             })
         dev_breakdown.sort(key=lambda x: (x["today_minutes"], x["week_minutes"], x["active_now"]), reverse=True)
+        hr_raw = (state.get("hourly_usage_seconds") or {}).get(uid, {})
+        hourly_today = [round(int(hr_raw.get(str(h), 0)) / 60.0, 1) for h in range(24)]
         profile_history.append({
             "uuid": uid,
             "name": prof["name"],
             "daily_quota_minutes": prof["daily_quota_minutes"],
             "days": daily_series,
+            "hourly_today": hourly_today,
             "devices": dev_breakdown
         })
 
@@ -6092,15 +6251,15 @@ def get_activity_logs_payload() -> Dict:
     pf_rule_hits = []
     seen_entries: Set[str] = set()
     table_descriptions: List[Tuple[str, str, str, str]] = [
-        ("kiddogate_blocked", "Paused / Bedtime / Quota / Device Block (<kiddogate_blocked>)", "in_out", "")
+        ("kiddogate_blocked", "Paused / Bedtime / Quota / Device Block (kiddogate_blocked)", "in_out", "")
     ]
     for s_i in range(1, 13):
         if s_i in slot_to_profile:
             p_name = slot_to_profile[s_i]["profile"]
-            table_descriptions.append((f"kg_src_{s_i}", f"Restricted Apps & Categories ({p_name} <kg_src_{s_i}> -> <kg_dst_{s_i}>)", "in_block", f"kg_dst_{s_i}"))
+            table_descriptions.append((f"kg_src_{s_i}", f"Restricted Apps and Categories ({p_name}: kg_src_{s_i} to kg_dst_{s_i})", "in_block", f"kg_dst_{s_i}"))
     table_descriptions.extend([
-        ("kg_managed_devs", "DNS-over-TLS / DoH Bypass Protection (<kg_managed_devs>)", "in_block", "doh"),
-        ("kg_dns_rdr", "Transparent DNS Redirect Port 53 -> Local Unbound (<kg_dns_rdr>)", "in_pass", "")
+        ("kg_managed_devs", "DNS-over-TLS / DoH Bypass Protection (kg_managed_devs)", "in_block", "doh"),
+        ("kg_dns_rdr", "Transparent DNS Redirect Port 53 to Local Unbound (kg_dns_rdr)", "in_pass", "")
     ])
 
     doh_detail_items = group_blocked_targets_by_service(
@@ -6260,8 +6419,6 @@ def get_activity_logs_payload() -> Dict:
         """Return `(badge_action, human_reason)` or `("", "")` if the domain is normal LAN/OS noise."""
         if is_noisy_internal_domain(q_dom):
             return "", ""
-        if "redirect" in raw_action.lower() or q_dom in SAFESEARCH_CNAME_MAP or q_dom in YOUTUBE_HOSTNAMES:
-            return "SafeSearch Redirect", f"Enforced SafeSearch / Restricted Mode for {q_dom}"
         d_map = ip_to_domain_reason.get(client_ip, {})
         parts = q_dom.split(".")
         for idx_p in range(len(parts) - 1):
@@ -6270,6 +6427,8 @@ def get_activity_logs_payload() -> Dict:
                 reason_tag = d_map[candidate]
                 p_name = ip_meta.get(client_ip, {}).get("profile", "Profile")
                 return f"DNS Block • {reason_tag}", f"Blocked by {p_name}'s {reason_tag} filter (Unbound NXDOMAIN)"
+        if "redirect" in raw_action.lower() or q_dom in SAFESEARCH_CNAME_MAP or q_dom in YOUTUBE_HOSTNAMES:
+            return "SafeSearch Redirect", f"Enforced SafeSearch / Restricted Mode for {q_dom}"
         # Not matched by Parental Control policy — skip unrelated external typos/non-existent domains
         return "", ""
 
@@ -6484,12 +6643,15 @@ def get_activity_logs_payload() -> Dict:
         "dns.msftncsi.com", "connectivitycheck.gstatic.com", "captive.apple.com",
         "googleusercontent.com", "fastly-edge.com", "edge.apple", "media-amazon.com",
         "ssl-images-amazon.com", "yastatic.net", "samsungcloud.com", "samsungapps.com",
-        "samsungosp.com", "samsungqbe.com", "apple-cloudkit.com", "icloud-content.com"
+        "samsungosp.com", "samsungqbe.com", "apple-cloudkit.com", "icloud-content.com",
+        "cloudflare-ech.com", "appsflyersdk.com", "rtbcdn.ru", "dv.tech",
+        "bytepluscdn.com", "app-ads-services.com", "amazoncrl.com"
     }
     FRIENDLY_SITE_MAP = {
         "youtube.com": "YouTube", "googlevideo.com": "YouTube", "ytimg.com": "YouTube", "youtu.be": "YouTube",
         "roblox.com": "Roblox", "rbxcdn.com": "Roblox",
-        "tiktok.com": "TikTok", "tiktokv.com": "TikTok", "tiktokcdn.com": "TikTok", "musical.ly": "TikTok",
+        "tiktok.com": "TikTok", "tiktokv.com": "TikTok", "tiktokcdn.com": "TikTok", "tiktokcdn-eu.com": "TikTok",
+        "tiktokcdn-us.com": "TikTok", "tiktok-minis.us": "TikTok", "musical.ly": "TikTok",
         "instagram.com": "Instagram", "cdninstagram.com": "Instagram",
         "snapchat.com": "Snapchat", "sc-cdn.net": "Snapchat", "snap.com": "Snapchat",
         "discord.com": "Discord", "discordapp.com": "Discord", "discord.gg": "Discord",
@@ -6499,7 +6661,9 @@ def get_activity_logs_payload() -> Dict:
         "twitch.tv": "Twitch", "ttvnw.net": "Twitch",
         "steamstatic.com": "Steam", "steampowered.com": "Steam", "steamserver.net": "Steam", "steamcommunity.com": "Steam",
         "epicgames.com": "Epic / Fortnite", "fortnite.com": "Fortnite", "minecraft.net": "Minecraft",
+        "algodoo.com": "Algodoo", "gamepass.com": "Xbox Game Pass",
         "reddit.com": "Reddit", "redd.it": "Reddit",
+        "vk.com": "VK", "vkuser.net": "VK",
         "facebook.com": "Facebook", "fbcdn.net": "Facebook", "whatsapp.net": "WhatsApp", "whatsapp.com": "WhatsApp",
         "google.com": "Google", "classroom.google.com": "Google Classroom", "docs.google.com": "Google Docs",
         "drive.google.com": "Google Drive", "mail.google.com": "Gmail",
@@ -6574,15 +6738,154 @@ def get_activity_logs_payload() -> Dict:
                 continue
             bucket[site_key] = bucket.get(site_key, 0) + int(cnt or 1)
 
+    SITE_CATEGORY_MAP = {
+        "YouTube": "Video", "Netflix": "Video", "Prime Video": "Video", "Disney+": "Video",
+        "Hulu": "Video", "Max": "Video", "Twitch": "Video", "TikTok": "Video",
+        "Roblox": "Gaming", "Fortnite": "Gaming", "Epic / Fortnite": "Gaming", "Minecraft": "Gaming",
+        "Steam": "Gaming", "Xbox": "Gaming", "Xbox Live": "Gaming", "Xbox Game Pass": "Gaming",
+        "Nintendo": "Gaming", "PlayStation": "Gaming", "GTA / Rockstar": "Gaming", "Algodoo": "Gaming",
+        "Instagram": "Social", "Snapchat": "Social", "Discord": "Social", "Reddit": "Social",
+        "Facebook": "Social", "WhatsApp": "Social", "LinkedIn": "Social", "VK": "Social",
+        "Google Classroom": "Education", "Google Docs": "Education", "Google Drive": "Education",
+        "Wikipedia": "Education", "Khan Academy": "Education", "Duolingo": "Education",
+    }
+    SITE_SERVICE_KEY_MAP = {
+        "YouTube": "youtube", "TikTok": "tiktok", "Instagram": "instagram", "Snapchat": "snapchat",
+        "Roblox": "roblox", "Fortnite": "fortnite", "Epic / Fortnite": "fortnite", "Minecraft": "minecraft",
+        "Discord": "discord", "Netflix": "netflix", "Twitch": "twitch", "Steam": "steam",
+        "Reddit": "reddit", "Facebook": "facebook", "WhatsApp": "whatsapp", "Spotify": "spotify",
+        "Disney+": "disneyplus", "Prime Video": "primevideo", "Xbox": "xbox", "Xbox Live": "xbox",
+        "Nintendo": "nintendo", "PlayStation": "playstation",
+    }
+
+    prof_site_minutes: Dict[str, Dict[str, float]] = {}
+    for p_name, act_map in (state.get("app_active_seconds") or {}).items():
+        m_b = prof_site_minutes.setdefault(p_name, {})
+        for raw_d, secs in act_map.items():
+            site_key = map_top_site_label(raw_d)
+            if not site_key:
+                continue
+            m_b[site_key] = round(m_b.get(site_key, 0.0) + (float(secs or 0) / 60.0), 1)
+            prof_site_counts.setdefault(p_name, {}).setdefault(site_key, 1)
+
     top_sites_list: List[Dict] = []
+    category_breakdown: Dict[str, List[Dict]] = {}
     for p_name, s_counts in prof_site_counts.items():
         bw_b = prof_site_bytes.get(p_name, {})
-        sorted_sites = sorted(s_counts.items(), key=lambda x: (x[1], bw_b.get(x[0], 0)), reverse=True)[:10]
-        if sorted_sites:
+        min_b = prof_site_minutes.get(p_name, {})
+        all_keys = set(s_counts.keys()) | set(bw_b.keys()) | set(min_b.keys())
+        sorted_keys = sorted(
+            all_keys,
+            key=lambda k: (min_b.get(k, 0.0), bw_b.get(k, 0), s_counts.get(k, 0)),
+            reverse=True
+        )[:12]
+        if sorted_keys:
             top_sites_list.append({
                 "profile": p_name,
-                "sites": [{"site": k, "queries": v, "bytes": bw_b.get(k, 0)} for k, v in sorted_sites]
+                "sites": [
+                    {
+                        "site": k,
+                        "queries": s_counts.get(k, 0),
+                        "bytes": bw_b.get(k, 0),
+                        "minutes": round(min_b.get(k, 0.0), 1),
+                        "category": SITE_CATEGORY_MAP.get(k, "Web"),
+                        "service_key": SITE_SERVICE_KEY_MAP.get(k, ""),
+                    }
+                    for k in sorted_keys
+                ]
             })
+        # Roll up into 5 high-level categories for stacked Screen Time breakdown
+        cat_agg: Dict[str, Dict] = {}
+        for k in all_keys:
+            c_name = SITE_CATEGORY_MAP.get(k, "Web")
+            entry = cat_agg.setdefault(c_name, {"category": c_name, "minutes": 0.0, "bytes": 0, "queries": 0})
+            entry["minutes"] = round(entry["minutes"] + min_b.get(k, 0.0), 1)
+            entry["bytes"] += bw_b.get(k, 0)
+            entry["queries"] += s_counts.get(k, 0)
+        tot_min = sum(x["minutes"] for x in cat_agg.values())
+        tot_bytes = sum(x["bytes"] for x in cat_agg.values())
+        tot_q = sum(x["queries"] for x in cat_agg.values())
+        cat_list = sorted(cat_agg.values(), key=lambda x: (x["minutes"], x["bytes"], x["queries"]), reverse=True)
+        for c_item in cat_list:
+            if tot_min >= 10:
+                c_item["pct"] = round((c_item["minutes"] / tot_min) * 100)
+            elif tot_bytes > 0:
+                c_item["pct"] = round((c_item["bytes"] / tot_bytes) * 100)
+            elif tot_min > 0:
+                c_item["pct"] = round((c_item["minutes"] / tot_min) * 100)
+            elif tot_q > 0:
+                c_item["pct"] = round((c_item["queries"] / tot_q) * 100)
+            else:
+                c_item["pct"] = 0
+        if cat_list:
+            category_breakdown[p_name] = cat_list
+
+    # 4b. Live Active Kid Connections snapshot (for OPNsense WebGUI Live Traffic panel)
+    live_connections: List[Dict] = []
+    try:
+        ip_app_lookup = state.get("suricata_ip_to_app") or {}
+        st_out = subprocess.check_output(["/sbin/pfctl", "-vss"], text=True, stderr=subprocess.DEVNULL)
+        ip_port_re = re.compile(r"\b(\d+\.\d+\.\d+\.\d+):(\d+)")
+        bytes_re = re.compile(r"\b(\d+):(\d+)\s+bytes\b")
+        cur_src = ""
+        cur_dst = ""
+        cur_dport = ""
+        cur_proto = ""
+        conn_agg: Dict[Tuple[str, str], Dict] = {}
+        for ln in st_out.splitlines():
+            if not ln.startswith(" ") and not ln.startswith("\t"):
+                cur_src = ""
+                if "ESTABLISHED" not in ln and "MULTIPLE" not in ln:
+                    continue
+                pairs = ip_port_re.findall(ln)
+                if len(pairs) < 2:
+                    continue
+                p_match = re.match(r"^\S+\s+(tcp|udp)\s+", ln)
+                cur_proto = (p_match.group(1).upper() if p_match else "TCP")
+                for ip_s, p_s in pairs:
+                    if ip_s in ip_meta:
+                        cur_src = ip_s
+                    else:
+                        try:
+                            a = ipaddress.IPv4Address(ip_s)
+                            if not a.is_private and not a.is_loopback and not a.is_multicast:
+                                cur_dst = ip_s
+                                cur_dport = p_s
+                        except ValueError:
+                            pass
+            elif cur_src and cur_dst:
+                mb = bytes_re.search(ln)
+                if mb:
+                    tb = int(mb.group(1)) + int(mb.group(2))
+                    if tb >= 4096:
+                        rec = ip_app_lookup.get(f"{cur_src}|{cur_dst}")
+                        raw_app = str(rec[0]) if isinstance(rec, list) and rec else ""
+                        app_lbl = map_top_site_label(raw_app) if raw_app else ""
+                        if not app_lbl:
+                            if cur_dst.startswith("17."):
+                                app_lbl = "Apple"
+                            else:
+                                svc_lbl, res_h, _ = identify_blocked_target(cur_dst, do_ptr=False)
+                                friendly_h = map_top_site_label(res_h) if res_h else ""
+                                app_lbl = friendly_h or res_h or (svc_lbl if svc_lbl != "App / Category Server" else cur_dst)
+                        ck = (cur_src, app_lbl)
+                        ce = conn_agg.setdefault(ck, {
+                            "profile": ip_meta[cur_src]["profile"],
+                            "device": ip_meta[cur_src]["device_name"],
+                            "src_ip": cur_src,
+                            "app": app_lbl,
+                            "category": SITE_CATEGORY_MAP.get(app_lbl, "Web"),
+                            "dst": f"{cur_dst}:{cur_dport}",
+                            "proto": cur_proto,
+                            "bytes": 0,
+                            "flows": 0,
+                        })
+                        ce["bytes"] += tb
+                        ce["flows"] += 1
+                cur_src = ""
+        live_connections = sorted(conn_agg.values(), key=lambda x: x["bytes"], reverse=True)[:25]
+    except Exception:
+        pass
 
     # 5. Suricata Layer-7 NGFW Status & Recent L7 SNI / Protocol Blocks (with resolved device hostnames)
     eve_paths = find_suricata_eve_paths()
@@ -6643,6 +6946,8 @@ def get_activity_logs_payload() -> Dict:
         "suspicious_domains": state.get("suspicious_domains", [])[:40],
         "suricata_status": suricata_meta,
         "top_sites": top_sites_list,
+        "category_breakdown": category_breakdown,
+        "live_connections": live_connections,
         "quarantined_ips": state.get("quarantined_ips", []),
         "asn_status": asn_meta,
         "feeds_status": feeds_meta
@@ -6709,8 +7014,8 @@ def main() -> None:
     if args.update_feeds:
         state = load_state()
         res = update_community_feeds(state)
-        state["dns_hash"] = ""
-        save_state(state)
+        with state_transaction() as st_tx:
+            st_tx["dns_hash"] = ""
         run_sync_cycle(elapsed_sec=0)
         print(json.dumps(res))
         return

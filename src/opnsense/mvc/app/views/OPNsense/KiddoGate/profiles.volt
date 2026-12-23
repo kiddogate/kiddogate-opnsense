@@ -535,6 +535,8 @@
                         });
 
                         var suriRows = "";
+                        var suriTotal = (g.suri_items || []).length;
+                        var suriExtraCls = "pc-suri-extra-" + idx;
                         $.each(g.suri_items || [], function(j, sb) {
                             var escAttrS = function(s) { return $('<div>').text(s || "").html().replace(/"/g, '&quot;').replace(/'/g, '&#39;'); };
                             var sniMain = '<strong>' + $('<div>').text(sb.sni || "").html() + '</strong>';
@@ -544,13 +546,20 @@
                             var detailSub = '<div class="text-muted" style="font-family:sans-serif; font-size:86%; margin-top:2px;">' +
                                 $('<div>').text((sb.layer || "L7") + " • " + (sb.reason || "") + " • Blocked Server " + (sb.dst_ip || "")).html() +
                                 '</div>';
-                            suriRows += '<tr>' +
+                            var hitLbl = (sb.hits && sb.hits > 1) ? ('State Killed ×' + sb.hits) : 'State Killed';
+                            var extraAttr = (j >= 10) ? (' class="' + suriExtraCls + '" style="display:none;"') : '';
+                            suriRows += '<tr' + extraAttr + '>' +
                                 '<td style="width:15em;"><span class="label" style="background:#7c3aed;"><i class="fa fa-eye"></i> Suricata L7</span></td>' +
                                 '<td style="font-family:monospace; font-size:90%;">' + sniMain + allowSuri + detailSub + '</td>' +
-                                '<td style="width:10em;"><span class="label label-danger">State Killed</span></td>' +
+                                '<td style="width:10em;"><span class="label label-danger">' + hitLbl + '</span></td>' +
                                 '<td style="width:9em;"><small class="text-muted">' + $('<div>').text(sb.timestamp || "").html() + '</small></td>' +
                                 '</tr>';
                         });
+                        if (suriTotal > 10) {
+                            suriRows += '<tr style="cursor:pointer;" onclick="$(\'.' + suriExtraCls + '\').show(); $(this).remove();">' +
+                                '<td colspan="4" class="text-center text-info" style="padding:6px;"><strong><i class="fa fa-angle-double-down"></i> Show ' + (suriTotal - 10) + ' more Suricata L7 blocks</strong></td>' +
+                                '</tr>';
+                        }
 
                         var panelHtml =
                             '<div class="panel panel-default" style="margin-bottom: 8px;">' +
@@ -589,28 +598,185 @@
                     });
                 }
 
-                // 3b. Render Top Sites & Apps Used Today per Child Profile
+                // 3b. Render Top Sites, Category Breakdown & 24h Hourly Timeline per Child Profile
                 var topContainer = $("#top-sites-container");
                 topContainer.empty();
                 var topSites = data.top_sites || [];
+                var catBreak = data.category_breakdown || {};
+                var histByName = {};
+                $.each(data.history || [], function(hi, hObj) {
+                    if (hObj && hObj.name) histByName[hObj.name] = hObj;
+                });
+                var catColors = { Video: "#e11d48", Gaming: "#7c3aed", Social: "#d97706", Education: "#059669", Web: "#0284c7" };
+                function fmtBytesWeb(b) {
+                    if (!b || b <= 0) return "";
+                    if (b >= 1073741824) return (b / 1073741824).toFixed(1) + " GB";
+                    if (b >= 1048576) return Math.round(b / 1048576) + " MB";
+                    if (b >= 1024) return Math.round(b / 1024) + " KB";
+                    return b + " B";
+                }
+                function fmtMinsWeb(m) {
+                    m = Math.round(m || 0);
+                    if (m <= 0) return "";
+                    if (m < 60) return m + "m";
+                    var h = Math.floor(m / 60), r = m % 60;
+                    return r > 0 ? (h + "h " + r + "m") : (h + "h");
+                }
                 if (topSites.length === 0) {
-                    topContainer.html('<div class="text-muted" style="margin-bottom:14px;">{{ lang._("No allowed DNS site telemetry recorded yet today (requires Unbound Reporting enabled).") }}</div>');
+                    topContainer.html('<div class="text-muted" style="margin-bottom:14px;">{{ lang._("No allowed DNS/L7 site telemetry recorded yet today.") }}</div>');
                 } else {
                     var cardsHtml = '<div class="row">';
                     $.each(topSites, function(ti, tsObj) {
+                        var cats = catBreak[tsObj.profile] || [];
+                        var catBarHtml = "";
+                        if (cats.length > 0) {
+                            catBarHtml += '<div style="display:flex;height:8px;border-radius:6px;overflow:hidden;background:#e5e7eb;margin-bottom:5px;">';
+                            var legHtml = '<div style="margin-bottom:8px;font-size:11px;">';
+                            $.each(cats, function(ci, cItem) {
+                                if (cItem.pct > 0) {
+                                    var col = catColors[cItem.category] || "#0284c7";
+                                    catBarHtml += '<div title="' + cItem.category + ' ' + cItem.pct + '%" style="flex:' + cItem.pct + ';background:' + col + ';"></div>';
+                                    legHtml += '<span style="margin-right:10px;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + col + ';margin-right:4px;"></span>' + cItem.category + ' <strong>' + cItem.pct + '%</strong></span>';
+                                }
+                            });
+                            catBarHtml += '</div>' + legHtml + '</div>';
+                        }
+                        var hrHtml = "";
+                        var hObj = histByName[tsObj.profile];
+                        if (hObj && Array.isArray(hObj.hourly_today) && hObj.hourly_today.length === 24) {
+                            var maxH = 15;
+                            $.each(hObj.hourly_today, function(_, v) { if (v > maxH) maxH = v; });
+                            hrHtml += '<div style="margin-top:8px;padding-top:6px;border-top:1px solid rgba(128,128,128,0.2);">' +
+                                '<div style="font-size:10px;opacity:0.7;margin-bottom:3px;">24h Activity Timeline (00:00 – 23:00)</div>' +
+                                '<div style="display:flex;align-items:flex-end;height:28px;gap:2px;">';
+                            $.each(hObj.hourly_today, function(hIdx, v) {
+                                var pct = v > 0 ? Math.max(14, Math.round((v / maxH) * 100)) : 6;
+                                var bg = v > 0 ? "#0d9488" : "rgba(128,128,128,0.22)";
+                                hrHtml += '<div title="' + String(hIdx).padStart(2, "0") + ':00 — ' + Math.round(v) + 'm" style="flex:1;height:' + pct + '%;background:' + bg + ';border-radius:2px;"></div>';
+                            });
+                            hrHtml += '</div><div style="display:flex;justify-content:space-between;font-size:9px;opacity:0.65;margin-top:2px;"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>11p</span></div></div>';
+                        }
                         var badges = "";
                         $.each(tsObj.sites || [], function(si, sItem) {
-                            badges += '<span class="label label-info" style="display:inline-block; margin:2px 4px 2px 0; padding:5px 8px; font-size:85%;">' +
-                                $('<div>').text(sItem.site).html() + ' <span class="badge">' + sItem.queries + '</span></span>';
+                            var col = catColors[sItem.category] || "#0284c7";
+                            var mTxt = fmtMinsWeb(sItem.minutes);
+                            var bTxt = fmtBytesWeb(sItem.bytes);
+                            var metric = [mTxt, bTxt].filter(Boolean).join(" · ") || (sItem.queries + " hits");
+                            badges += '<span class="label" style="display:inline-block;margin:2px 4px 2px 0;padding:5px 8px;font-size:85%;background:' + col + ';color:#fff;">' +
+                                $('<div>').text(sItem.site).html() + ' <span class="badge" style="background:rgba(0,0,0,0.25);color:#fff;">' + metric + '</span></span>';
                         });
                         cardsHtml += '<div class="col-md-6" style="margin-bottom:10px;">' +
                             '<div class="panel panel-default" style="margin-bottom:0;">' +
                             '<div class="panel-heading" style="padding:7px 12px;"><strong><i class="fa fa-child text-info"></i> ' + $('<div>').text(tsObj.profile).html() + '</strong></div>' +
-                            '<div class="panel-body" style="padding:10px 12px;">' + badges + '</div>' +
+                            '<div class="panel-body" style="padding:10px 12px;">' + catBarHtml + badges + hrHtml + '</div>' +
                             '</div></div>';
                     });
                     cardsHtml += '</div>';
                     topContainer.html(cardsHtml);
+                }
+
+                // 3c. Render Live Active Kid Connections
+                var liveTbody = $("#live-connections-tbody");
+                liveTbody.empty();
+                var liveConns = data.live_connections || [];
+                if (liveConns.length === 0) {
+                    liveTbody.html('<tr><td colspan="6" class="text-muted">{{ lang._("No active kid device connections right now.") }}</td></tr>');
+                } else {
+                    $.each(liveConns, function(li, lc) {
+                        var cCol = catColors[lc.category] || "#0284c7";
+                        liveTbody.append(
+                            '<tr>' +
+                            '<td><strong>' + $('<div>').text(lc.profile || "").html() + '</strong></td>' +
+                            '<td>' + $('<div>').text(lc.device || lc.src_ip || "").html() + ' <small class="text-muted">(' + $('<div>').text(lc.src_ip || "").html() + ')</small></td>' +
+                            '<td><strong>' + $('<div>').text(lc.app || lc.dst || "").html() + '</strong></td>' +
+                            '<td><span class="label" style="background:' + cCol + ';color:#fff;">' + $('<div>').text(lc.category || "Web").html() + '</span></td>' +
+                            '<td><code>' + $('<div>').text((lc.proto || "TCP") + " (" + (lc.flows || 1) + ")").html() + '</code></td>' +
+                            '<td>' + fmtBytesWeb(lc.bytes) + '</td>' +
+                            '</tr>'
+                        );
+                    });
+                }
+
+                // 3d. Render Clean Recent Blocked Sites Feed (matching Mobile App: deduplicated, newest-first, no SafeSearch, 1-click + Allow)
+                var cleanBlkTbody = $("#recent-blocked-sites-tbody");
+                var cleanBlkCountEl = $("#recent-blocked-count");
+                if (cleanBlkTbody.length) {
+                    var hideNoiseWeb = !!window._kgHideNoiseWeb;
+                    function shortReasonWeb(item) {
+                        var comb = ((item.action || "") + " " + (item.reason || "") + " " + (item.layer || "")).toLowerCase();
+                        var dom = (item.domain || "").toLowerCase();
+                        if (comb.indexOf("private relay") !== -1 || dom.indexOf("mask.icloud.com") !== -1) return "Private Relay";
+                        if (comb.indexOf("doh") !== -1 || dom === "dns.google" || dom === "cloudflare-dns.com" || dom === "dns.quad9.net") return "DoH Bypass";
+                        var am = ((item.action || "") + " " + (item.reason || "")).match(/App:\s*([A-Za-z0-9 .+/&-]+)/i);
+                        if (am) {
+                            var ra = am[1].trim().replace(/\s+filter.*$/i, "");
+                            var pm = { tiktok: "TikTok", youtube: "YouTube", chatgpt: "ChatGPT", whatsapp: "WhatsApp" };
+                            return "App: " + (pm[ra.toLowerCase()] || ra);
+                        }
+                        if (comb.indexOf("tracker") !== -1 || comb.indexOf("ads") !== -1 || dom.indexOf("weborama") !== -1) return "Ads / Tracker";
+                        var cm = ((item.action || "") + " " + (item.reason || "")).match(/Category:\s*([A-Za-z0-9 .+/&-]+)/i);
+                        if (cm) return cm[1].trim().replace(/\s+filter.*$/i, "");
+                        if (comb.indexOf("custom") !== -1) return "Custom Block";
+                        if (comb.indexOf("vpn") !== -1 || comb.indexOf("tor") !== -1 || comb.indexOf("proxy") !== -1) return "VPN / Proxy";
+                        return item.layer || "Blocked";
+                    }
+                    function isNoiseWeb(item) {
+                        var tag = shortReasonWeb(item);
+                        return tag === "Private Relay" || tag === "DoH Bypass" || tag === "Ads / Tracker";
+                    }
+                    var dedupWeb = {};
+                    $.each(dnsBlocks, function(_, d) {
+                        if (!d.domain || d.action === "Active Unbound DNS Policy") return;
+                        if (((d.action || "") + " " + (d.reason || "")).toLowerCase().indexOf("safesearch") !== -1) return;
+                        var dk = (d.profile || "").toLowerCase() + "|" + (d.domain || "").toLowerCase();
+                        var ex = dedupWeb[dk];
+                        var tsV = Number(d.ts || 0), hV = Math.max(1, Number(d.hits || 1));
+                        if (!ex) {
+                            dedupWeb[dk] = { profile: d.profile || "LAN", domain: d.domain, action: d.action || "", reason: d.reason || "", layer: "DNS Filter", ts: tsV, timestamp: d.last_seen || "", hits: hV };
+                        } else {
+                            ex.hits += hV;
+                            if (tsV > ex.ts) { ex.ts = tsV; ex.timestamp = d.last_seen || ex.timestamp; }
+                        }
+                    });
+                    $.each(suriBlocks, function(_, sb) {
+                        if (!sb.sni) return;
+                        var dk = (sb.profile || "").toLowerCase() + "|" + (sb.sni || "").toLowerCase();
+                        var ex = dedupWeb[dk];
+                        var tsV = Number(sb.ts || 0), hV = Math.max(1, Number(sb.hits || 1));
+                        if (!ex) {
+                            dedupWeb[dk] = { profile: sb.profile || "LAN", domain: sb.sni, action: "", reason: sb.reason || "", layer: sb.layer || "Suricata L7", ts: tsV, timestamp: sb.timestamp || "", hits: hV };
+                        } else {
+                            ex.hits += hV;
+                            if (tsV > ex.ts) { ex.ts = tsV; ex.timestamp = sb.timestamp || ex.timestamp; }
+                        }
+                    });
+                    var cleanList = Object.keys(dedupWeb).map(function(k) { return dedupWeb[k]; }).sort(function(a, b) {
+                        if ((b.ts || 0) !== (a.ts || 0)) return (b.ts || 0) - (a.ts || 0);
+                        return (b.timestamp || "").localeCompare(a.timestamp || "");
+                    });
+                    var noiseCntWeb = cleanList.filter(isNoiseWeb).length;
+                    var shownClean = hideNoiseWeb ? cleanList.filter(function(x) { return !isNoiseWeb(x); }) : cleanList;
+                    cleanBlkCountEl.text(shownClean.length);
+                    $("#btn-toggle-noise-web").html(hideNoiseWeb ? ('<i class="fa fa-eye"></i> Show Noise (' + noiseCntWeb + ')') : ('<i class="fa fa-eye-slash"></i> Hide Noise (' + noiseCntWeb + ')'));
+                    cleanBlkTbody.empty();
+                    if (shownClean.length === 0) {
+                        cleanBlkTbody.html('<tr><td colspan="5" class="text-muted">{{ lang._("No blocked sites to display.") }}</td></tr>');
+                    } else {
+                        var escAttrW = function(s) { return $('<div>').text(s || "").html().replace(/"/g, '&quot;').replace(/'/g, '&#39;'); };
+                        $.each(shownClean.slice(0, 30), function(_, item) {
+                            var rTag = shortReasonWeb(item);
+                            var hitPill = item.hits > 1 ? ' <span class="label label-danger">×' + item.hits + '</span>' : '';
+                            cleanBlkTbody.append(
+                                '<tr>' +
+                                '<td><strong>' + $('<div>').text(item.domain).html() + '</strong>' + hitPill + '</td>' +
+                                '<td><span class="label label-primary">' + $('<div>').text(item.profile).html() + '</span></td>' +
+                                '<td><span class="label label-default">' + $('<div>').text(rTag).html() + '</span></td>' +
+                                '<td><small class="text-muted">' + $('<div>').text(item.timestamp || "—").html() + '</small></td>' +
+                                '<td style="text-align:right;"><button type="button" class="btn btn-xs btn-success act-allow-domain" data-profile="' + escAttrW(item.profile) + '" data-domain="' + escAttrW(item.domain) + '"><i class="fa fa-check"></i> {{ lang._("+ Allow") }}</button></td>' +
+                                '</tr>'
+                            );
+                        });
+                    }
                 }
 
                 // 4. Render Activity & Security Alerts Event Log
@@ -974,11 +1140,51 @@
             <span id="suricata-l7-status-text">{{ lang._('Checking Suricata eve.json...') }}</span>
         </div>
 
-        <h4><i class="fa fa-line-chart"></i> {{ lang._('Top Sites & Apps Used Today (Unbound DNS)') }}</h4>
+        <h4><i class="fa fa-line-chart"></i> {{ lang._('Top Sites, Categories & 24h Activity Today') }}</h4>
         <div id="top-sites-container" style="margin-bottom: 14px;"></div>
 
+        <h4><i class="fa fa-bolt text-success"></i> {{ lang._('Live Active Kid Connections') }}</h4>
+        <div style="max-height: 240px; overflow-y: auto; margin-bottom: 18px;">
+            <table class="table table-condensed table-hover table-striped">
+                <thead>
+                    <tr>
+                        <th style="width: 11em;">{{ lang._('Profile') }}</th>
+                        <th style="width: 16em;">{{ lang._('Device') }}</th>
+                        <th>{{ lang._('App / Destination') }}</th>
+                        <th style="width: 8em;">{{ lang._('Category') }}</th>
+                        <th style="width: 8em;">{{ lang._('Flows') }}</th>
+                        <th style="width: 8em;">{{ lang._('Traffic') }}</th>
+                    </tr>
+                </thead>
+                <tbody id="live-connections-tbody"></tbody>
+            </table>
+        </div>
+
         <div class="clearfix" style="margin-bottom: 8px;">
-            <h4 class="pull-left" style="margin: 0;"><i class="fa fa-shield"></i> {{ lang._('Live Firewall (pf) & Unbound DNS Blocks — Grouped by Device Hostname') }}</h4>
+            <h4 class="pull-left" style="margin: 0;"><i class="fa fa-ban text-danger"></i> {{ lang._('Recent Blocked Sites') }} <span class="badge" id="recent-blocked-count">0</span></h4>
+            <div class="pull-right">
+                <button type="button" id="btn-toggle-noise-web" class="btn btn-xs btn-default" onclick="window._kgHideNoiseWeb = !window._kgHideNoiseWeb; $('#btn-refresh-activity').click();">
+                    <i class="fa fa-eye-slash"></i> {{ lang._('Hide Noise') }}
+                </button>
+            </div>
+        </div>
+        <div style="max-height: 280px; overflow-y: auto; margin-bottom: 18px;">
+            <table class="table table-condensed table-hover table-striped">
+                <thead>
+                    <tr>
+                        <th>{{ lang._('Blocked Domain') }}</th>
+                        <th style="width: 11em;">{{ lang._('Profile') }}</th>
+                        <th style="width: 13em;">{{ lang._('Reason') }}</th>
+                        <th style="width: 9em;">{{ lang._('Last Seen') }}</th>
+                        <th style="width: 8em; text-align: right;">{{ lang._('Action') }}</th>
+                    </tr>
+                </thead>
+                <tbody id="recent-blocked-sites-tbody"></tbody>
+            </table>
+        </div>
+
+        <div class="clearfix" style="margin-bottom: 8px;">
+            <h4 class="pull-left" style="margin: 0;"><i class="fa fa-shield"></i> {{ lang._('Firewall Rules & Policy Details — Grouped by Device') }}</h4>
             <div class="pull-right">
                 <button type="button" class="btn btn-xs btn-default" onclick="$('#pf-host-accordion .pc-host-body').slideDown(150); $('#pf-host-accordion .pc-chev').removeClass('fa-chevron-right').addClass('fa-chevron-down');">
                     <i class="fa fa-plus-square-o"></i> {{ lang._('Expand All') }}

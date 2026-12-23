@@ -243,10 +243,9 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
         ]
     );
 
-    // 4. Optional automatic Suricata Divert (IPS) anchor strictly AFTER all KiddoGate block rules (-199970).
-    // Populated dynamically by kiddogated.py ONLY when Suricata IPS mode + `suricata -d 8000` are active
-    // (automatically flushes for fail-open safety if Suricata stops).
-    $fw->registerAnchor('kiddogate_divert/*', 'fw', -199970, 'head');
+    // 4. Note: Suricata Divert (IPS) `divert-to 8000` is appended at the VERY END of `kiddogate/rules`
+    // by kiddogated.py (strictly AFTER all KiddoGate block rules: <kg_dst_N>, QUIC UDP/443, VPN ports, DoH/DoT)
+    // so `pass in quick ... divert-to 8000` can NEVER preempt KiddoGate's own block rules!
 }
 
 function kiddogate_xmlrpc_sync()

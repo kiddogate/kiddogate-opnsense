@@ -1098,6 +1098,19 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
           <input type="time" id="sched-end" class="form-control" value="07:00" />
         </div>
       </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div class="form-group">
+          <label>Start Date (Optional)</label>
+          <input type="date" id="sched-start-date" class="form-control" value="" />
+        </div>
+        <div class="form-group">
+          <label>End Date (Optional)</label>
+          <input type="date" id="sched-end-date" class="form-control" value="" />
+        </div>
+      </div>
+      <div style="font-size:0.72rem; color:var(--muted); margin:-6px 0 12px;">
+        Leave blank for year-round. Set dates for School Breaks / Holidays (automatically overrides regular bedtime on those dates).
+      </div>
       <button type="button" class="btn btn-brand btn-block" style="padding:13px;" onclick="saveCustomSchedule()">💾 Save Routine</button>
     </div>
   </div>
@@ -1142,7 +1155,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       { id: 'piracy', label: '🏴‍☠️ Piracy' },
       { id: 'social', label: '📱 Social Media' },
       { id: 'gaming', label: '🎮 Online Gaming' },
-      { id: 'streaming', label: '📺 Streaming' },
+      { id: 'video', label: '📺 Video & Streaming' },
       { id: 'chat', label: '💬 Messaging' },
       { id: 'ai', label: '🤖 AI Chatbots' },
       { id: 'vpn', label: '🛡️ VPN & Proxies' }
@@ -2559,6 +2572,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
             </div>
             <div style="font-size:0.8rem; color:var(--muted); margin-top:4px; font-weight:600;">
               ${esc(s.start_time)} – ${esc(s.end_time)} • ${esc((s.days || []).join(', ').toUpperCase())}
+              ${(s.start_date || s.end_date) ? `<span class="tag" style="margin-left:6px; background:rgba(245,158,11,0.16); color:#f59e0b;">📅 ${esc(s.start_date || '...')} – ${esc(s.end_date || '...')}</span>` : ''}
             </div>
           </div>
           <div style="display:flex; gap:6px;">
@@ -2583,6 +2597,8 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       document.getElementById('sched-mode').value = mode;
       document.getElementById('sched-start').value = start_time;
       document.getElementById('sched-end').value = end_time;
+      document.getElementById('sched-start-date').value = '';
+      document.getElementById('sched-end-date').value = '';
       selectedSchedDays = new Set(days || ['mon','tue','wed','thu','fri','sat','sun']);
       renderSchedDays();
       document.getElementById('sheet-schedule').classList.add('open');
@@ -2595,6 +2611,8 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       document.getElementById('sched-mode').value = 'block';
       document.getElementById('sched-start').value = '21:00';
       document.getElementById('sched-end').value = '07:00';
+      document.getElementById('sched-start-date').value = '';
+      document.getElementById('sched-end-date').value = '';
       selectedSchedDays = new Set(['mon','tue','wed','thu','fri','sat','sun']);
       renderSchedDays();
       document.getElementById('sheet-schedule').classList.add('open');
@@ -2610,6 +2628,8 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       document.getElementById('sched-mode').value = s.mode || 'block';
       document.getElementById('sched-start').value = s.start_time || '21:00';
       document.getElementById('sched-end').value = s.end_time || '07:00';
+      document.getElementById('sched-start-date').value = s.start_date || '';
+      document.getElementById('sched-end-date').value = s.end_date || '';
       selectedSchedDays = new Set((s.days || []).map(d => d.toLowerCase()));
       renderSchedDays();
       document.getElementById('sheet-schedule').classList.add('open');
@@ -2629,6 +2649,8 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       const mode = document.getElementById('sched-mode').value;
       const start_time = document.getElementById('sched-start').value || '21:00';
       const end_time = document.getElementById('sched-end').value || '07:00';
+      const start_date = (document.getElementById('sched-start-date').value || '').trim();
+      const end_date = (document.getElementById('sched-end-date').value || '').trim();
       const days = Array.from(selectedSchedDays);
       if (days.length === 0) {
         alert('Please select at least one day of the week.');
@@ -2644,6 +2666,8 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
           days,
           start_time,
           end_time,
+          start_date,
+          end_date,
           enabled: 1
         });
         await loadBootstrap(false);
@@ -2860,25 +2884,88 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         const n = Number(b || 0);
         if (n >= 1073741824) return (n / 1073741824).toFixed(1) + ' GB';
         if (n >= 1048576) return Math.round(n / 1048576) + ' MB';
+        if (n >= 1024) return Math.round(n / 1024) + ' KB';
         return '';
       };
+      const fmtMinsMob = (m) => {
+        const n = Math.round(Number(m || 0));
+        if (n <= 0) return '';
+        if (n < 60) return n + 'm';
+        const h = Math.floor(n / 60), r = n % 60;
+        return r > 0 ? `${h}h ${r}m` : `${h}h`;
+      };
+      const catCols = { Video: '#e11d48', Gaming: '#7c3aed', Social: '#d97706', Education: '#059669', Web: '#0284c7' };
+      const catBreak = act.category_breakdown || {};
+      const histByName = {};
+      (act.history || []).forEach(h => { if (h && h.name) histByName[h.name] = h; });
       const topSitesEl = document.getElementById('mob-top-sites-list');
       const rawTopSites = act.top_sites || [];
       const topSites = (activityProfileFilter === 'all') ? rawTopSites : rawTopSites.filter(ts => ts.profile === activityProfileFilter);
+      const liveConns = (act.live_connections || []).filter(lc => activityProfileFilter === 'all' || lc.profile === activityProfileFilter);
       if (topSites.length === 0) {
         topSitesEl.innerHTML = `<div style="color:var(--muted);">No site telemetry yet today.</div>`;
       } else {
-        topSitesEl.innerHTML = topSites.map(ts => `
-          <div style="margin-bottom:10px;">
-            <div style="font-weight:800; margin-bottom:4px;">👤 ${esc(ts.profile)}</div>
-            <div style="display:flex; flex-wrap:wrap; gap:5px;">
-              ${(ts.sites || []).map(s => {
-                const bwStr = fmtBytes(s.bytes);
-                return `<span class="tag" style="background:var(--brand-soft); color:var(--brand);">${esc(s.site)} (${bwStr || s.queries})</span>`;
-              }).join('')}
+        const cardsHtml = topSites.map(ts => {
+          const cats = catBreak[ts.profile] || [];
+          const catHtml = cats.length > 0 ? `
+            <div style="display:flex; height:7px; border-radius:999px; overflow:hidden; background:var(--border); margin:4px 0 5px;">
+              ${cats.filter(c => c.pct > 0).map(c => `<div style="flex:${c.pct}; background:${catCols[c.category] || '#0284c7'};"></div>`).join('')}
             </div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px; font-size:0.7rem; color:var(--muted); margin-bottom:6px;">
+              ${cats.filter(c => c.pct > 0).map(c => `<span><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${catCols[c.category] || '#0284c7'};margin-right:3px;"></span>${esc(c.category)} <strong>${c.pct}%</strong></span>`).join('')}
+            </div>
+          ` : '';
+          const hObj = histByName[ts.profile];
+          const hrs = (hObj && Array.isArray(hObj.hourly_today) && hObj.hourly_today.length === 24) ? hObj.hourly_today : null;
+          let hrHtml = '';
+          if (hrs) {
+            const maxH = Math.max(10, ...hrs);
+            hrHtml = `
+              <div style="margin-top:8px; padding-top:6px; border-top:1px dashed var(--border);">
+                <div style="font-size:0.68rem; color:var(--muted); margin-bottom:3px;">24h Activity (00:00 – 23:00)</div>
+                <div style="display:flex; align-items:flex-end; height:26px; gap:2px;">
+                  ${hrs.map((v, hi) => `<div title="${String(hi).padStart(2,'0')}:00 — ${Math.round(v)}m" style="flex:1; height:${v > 0 ? Math.max(14, Math.round((v / maxH) * 100)) : 6}%; background:${v > 0 ? '#14b8a6' : 'var(--border)'}; border-radius:2px;"></div>`).join('')}
+                </div>
+                <div style="display:flex; justify-content:space-between; font-size:0.62rem; color:var(--muted); margin-top:2px;"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>11p</span></div>
+              </div>
+            `;
+          }
+          return `
+            <div style="margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid var(--border);">
+              <div style="font-weight:800; margin-bottom:4px;">👤 ${esc(ts.profile)}</div>
+              ${catHtml}
+              <div style="display:flex; flex-wrap:wrap; gap:5px;">
+                ${(ts.sites || []).slice(0, 10).map(s => {
+                  const mStr = fmtMinsMob(s.minutes);
+                  const bwStr = fmtBytes(s.bytes);
+                  const metric = [mStr, bwStr].filter(Boolean).join(' · ') || s.queries;
+                  const col = catCols[s.category] || '#0284c7';
+                  const isDom = (s.site || '').includes('.');
+                  return `<span class="tag${isDom ? ' js-mob-block-domain' : ''}" ${isDom ? `style="background:${col}; color:#fff; cursor:pointer;" title="Click to block ${esc(s.site)}" data-profile="${esc(ts.profile)}" data-domain="${esc(s.site)}"` : `style="background:${col}; color:#fff;"`}>${esc(s.site)} (${esc(String(metric))})</span>`;
+                }).join('')}
+              </div>
+              ${hrHtml}
+            </div>
+          `;
+        }).join('');
+        const liveHtml = liveConns.length > 0 ? `
+          <div style="margin-top:8px;">
+            <div style="font-weight:800; font-size:0.8rem; margin-bottom:6px;">⚡ Live Active Connections</div>
+            ${liveConns.slice(0, 10).map(lc => {
+              const col = catCols[lc.category] || '#0284c7';
+              return `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:5px 0; border-bottom:1px dashed var(--border); font-size:0.75rem;">
+                  <div style="min-width:0; flex:1;">
+                    <strong>${esc(lc.app)}</strong> <span class="tag" style="background:${col}; color:#fff; font-size:0.64rem; padding:1px 5px;">${esc(lc.category || 'Web')}</span>
+                    <div style="font-size:0.69rem; color:var(--muted);">${esc(lc.profile)} • ${esc(lc.device)}</div>
+                  </div>
+                  <div style="text-align:right; flex-shrink:0; font-weight:700; color:var(--brand);">${esc(fmtBytes(lc.bytes))}</div>
+                </div>
+              `;
+            }).join('')}
           </div>
-        `).join('');
+        ` : '';
+        topSitesEl.innerHTML = cardsHtml + liveHtml;
       }
 
       let mobLogFilterType = window._mobLogFilterType || 'all';
@@ -2921,7 +3008,70 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         g.suri.push(sb);
       });
 
-      const filterBarHtml = `
+      // Clean Recent Blocked Sites summary (matching Mobile App: deduplicated, newest-first, no SafeSearch, 1-click + Allow)
+      const hideNoiseMob = !!window._mobHideNoise;
+      const shortReasonMob = (it) => {
+        const comb = `${it.action || ''} ${it.reason || ''} ${it.layer || ''}`.toLowerCase();
+        const dom = (it.domain || '').toLowerCase();
+        if (comb.includes('private relay') || dom.includes('mask.icloud.com')) return 'Private Relay';
+        if (comb.includes('doh') || dom === 'dns.google' || dom === 'cloudflare-dns.com' || dom === 'dns.quad9.net') return 'DoH Bypass';
+        const am = `${it.action || ''} ${it.reason || ''}`.match(/App:\s*([A-Za-z0-9 .+/&-]+)/i);
+        if (am) {
+          const ra = am[1].trim().replace(/\s+filter.*$/i, '');
+          const pm = { tiktok: 'TikTok', youtube: 'YouTube', chatgpt: 'ChatGPT', whatsapp: 'WhatsApp' };
+          return 'App: ' + (pm[ra.toLowerCase()] || ra);
+        }
+        if (comb.includes('tracker') || comb.includes('ads') || dom.includes('weborama')) return 'Ads / Tracker';
+        const cm = `${it.action || ''} ${it.reason || ''}`.match(/Category:\s*([A-Za-z0-9 .+/&-]+)/i);
+        if (cm) return cm[1].trim().replace(/\s+filter.*$/i, '');
+        if (comb.includes('custom')) return 'Custom Block';
+        if (comb.includes('vpn') || comb.includes('tor') || comb.includes('proxy')) return 'VPN / Proxy';
+        return it.layer || 'Blocked';
+      };
+      const isNoiseMob = (it) => ['Private Relay', 'DoH Bypass', 'Ads / Tracker'].includes(shortReasonMob(it));
+      const dedupMob = {};
+      dnsBlocks.forEach(d => {
+        if (!d.domain || d.action === 'Active Unbound DNS Policy') return;
+        if (`${d.action || ''} ${d.reason || ''}`.toLowerCase().includes('safesearch')) return;
+        if (activityProfileFilter !== 'all' && d.profile !== activityProfileFilter) return;
+        const dk = `${(d.profile || '').toLowerCase()}|${(d.domain || '').toLowerCase()}`;
+        const tsV = Number(d.ts || 0), hV = Math.max(1, Number(d.hits || 1));
+        if (!dedupMob[dk]) dedupMob[dk] = { profile: d.profile || 'LAN', domain: d.domain, action: d.action || '', reason: d.reason || '', layer: 'DNS Filter', ts: tsV, timestamp: d.last_seen || '', hits: hV };
+        else { dedupMob[dk].hits += hV; if (tsV > dedupMob[dk].ts) { dedupMob[dk].ts = tsV; dedupMob[dk].timestamp = d.last_seen || dedupMob[dk].timestamp; } }
+      });
+      suriBlocks.forEach(sb => {
+        if (!sb.sni) return;
+        if (activityProfileFilter !== 'all' && sb.profile !== activityProfileFilter) return;
+        const dk = `${(sb.profile || '').toLowerCase()}|${(sb.sni || '').toLowerCase()}`;
+        const tsV = Number(sb.ts || 0), hV = Math.max(1, Number(sb.hits || 1));
+        if (!dedupMob[dk]) dedupMob[dk] = { profile: sb.profile || 'LAN', domain: sb.sni, action: '', reason: sb.reason || '', layer: sb.layer || 'Suricata L7', ts: tsV, timestamp: sb.timestamp || '', hits: hV };
+        else { dedupMob[dk].hits += hV; if (tsV > dedupMob[dk].ts) { dedupMob[dk].ts = tsV; dedupMob[dk].timestamp = sb.timestamp || dedupMob[dk].timestamp; } }
+      });
+      const cleanMobList = Object.values(dedupMob).sort((a, b) => (b.ts - a.ts) || (b.timestamp || '').localeCompare(a.timestamp || ''));
+      const noiseMobCnt = cleanMobList.filter(isNoiseMob).length;
+      const shownMobClean = hideNoiseMob ? cleanMobList.filter(x => !isNoiseMob(x)) : cleanMobList;
+      const cleanBlockedHtml = `
+        <div style="margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid var(--border);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+            <strong style="font-size:0.82rem;">🚫 Recent Blocked Sites (${shownMobClean.length})</strong>
+            ${noiseMobCnt > 0 ? `<button type="button" class="btn btn-sm ${hideNoiseMob ? 'btn-brand' : ''}" style="padding:3px 8px; font-size:0.69rem;" onclick="window._mobHideNoise=!window._mobHideNoise; renderInsights();">${hideNoiseMob ? `Hidden (${noiseMobCnt})` : `Hide noise (${noiseMobCnt})`}</button>` : ''}
+          </div>
+          ${shownMobClean.length === 0
+            ? `<div style="color:var(--muted); font-size:0.76rem;">No blocked sites to display.</div>`
+            : shownMobClean.slice(0, 20).map(it => `
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-bottom:1px dashed var(--border);">
+                <div style="min-width:0; flex:1;">
+                  <div style="font-size:0.78rem; font-weight:700; word-break:break-word;">🚫 ${esc(it.domain)} ${it.hits > 1 ? `<span class="tag" style="background:rgba(244,63,94,0.16); color:#f43f5e; font-size:0.64rem; padding:1px 5px;">×${it.hits}</span>` : ''}</div>
+                  <div style="font-size:0.69rem; color:var(--muted); margin-top:2px;">👤 ${esc(it.profile)} • ${esc(shortReasonMob(it))}${it.timestamp ? ` • ${esc(it.timestamp)}` : ''}</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-success js-mob-allow-domain" style="padding:4px 8px; font-size:0.69rem; flex-shrink:0;" data-profile="${esc(it.profile)}" data-domain="${esc(it.domain)}">+ Allow</button>
+              </div>
+            `).join('')
+          }
+        </div>
+      `;
+
+      const filterBarHtml = cleanBlockedHtml + `
         <div style="display:flex; flex-direction:column; gap:7px; margin-bottom:10px;">
           <input type="text" class="form-control" style="padding:6px 10px; font-size:0.78rem;" placeholder="🔍 Filter blocked domains, apps, or devices..." value="${esc(window._mobLogFilterText || '')}" oninput="window._mobLogFilterText=this.value; renderInsights();" />
           <div style="display:flex; gap:5px; flex-wrap:wrap;">
@@ -2941,13 +3091,13 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
           const suriHtml = g.suri.map(sb => `
             <div style="padding:6px 0; border-bottom:1px dashed var(--border); display:flex; justify-content:space-between; gap:8px;">
               <div style="min-width:0; flex:1;">
-                <span class="tag" style="background:#7c3aed; color:#fff;">👁️ Suricata L7</span>
+                <span class="tag" style="background:#7c3aed; color:#fff;">👁️ Suricata L7${(sb.hits && sb.hits > 1) ? ` ×${sb.hits}` : ''}</span>
                 <div style="font-size:0.75rem; margin-top:3px; word-break:break-word;"><strong>${esc(sb.sni)}</strong></div>
                 <div style="font-size:0.71rem; color:var(--muted); margin-top:2px;">${esc(sb.layer || 'L7')} • ${esc(sb.reason || '')} • ${esc(sb.dst_ip || '')}</div>
               </div>
               <div style="text-align:right; flex-shrink:0;">
                 <div style="font-size:0.7rem; color:var(--muted);">${esc(sb.timestamp || '')}</div>
-                ${sb.url ? `<button type="button" class="btn btn-sm btn-success js-mob-allow-domain" style="margin-top:4px; padding:3px 7px; font-size:0.68rem;" data-profile="${esc(g.profile)}" data-domain="${esc(sb.sni)}">+ Allow</button>` : ''}
+                <button type="button" class="btn btn-sm btn-success js-mob-allow-domain" style="margin-top:4px; padding:3px 7px; font-size:0.68rem;" data-profile="${esc(g.profile)}" data-domain="${esc(sb.sni)}">+ Allow</button>
               </div>
             </div>
           `).join('');

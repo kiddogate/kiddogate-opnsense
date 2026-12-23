@@ -17,6 +17,19 @@ class ServiceController extends ApiMutableServiceControllerBase
         return 0;
     }
 
+    private function getBodyParam(string $key, $default = '')
+    {
+        $json = $this->request->getJsonRawBody(true);
+        if (is_array($json) && array_key_exists($key, $json)) {
+            return $json[$key];
+        }
+        $postVal = $this->request->getPost($key);
+        if ($postVal !== null && $postVal !== '') {
+            return $postVal;
+        }
+        return $default;
+    }
+
     /**
      * Override reconfigureAction so it syncs pf and Unbound policies immediately after starting/restarting
      */
@@ -54,8 +67,8 @@ class ServiceController extends ApiMutableServiceControllerBase
     public function adjustQuotaAction($uuid = null)
     {
         if ($this->request->isPost() && !empty($uuid) && preg_match('/^[0-9a-f-]{36}$/i', (string)$uuid)) {
-            $bonusMinutes = max(-1440, min(1440, (int)$this->request->getPost('bonus_minutes', 'int', 0)));
-            $reset = ((int)$this->request->getPost('reset', 'int', 0)) ? 1 : 0;
+            $bonusMinutes = max(-1440, min(1440, (int)$this->getBodyParam('bonus_minutes', 0)));
+            $reset = ((int)$this->getBodyParam('reset', 0)) ? 1 : 0;
             $backend = new Backend();
             $response = $backend->configdpRun('kiddogate adjust_quota', [(string)$uuid, (string)$reset, (string)$bonusMinutes]);
             $data = json_decode($response, true);
@@ -145,8 +158,8 @@ class ServiceController extends ApiMutableServiceControllerBase
     public function unlockAppAction($uuid = null)
     {
         if ($this->request->isPost() && !empty($uuid) && preg_match('/^[0-9a-f-]{36}$/i', (string)$uuid)) {
-            $appId = trim((string)$this->request->getPost('app', 'string', ''));
-            $minutes = max(0, min(1440, (int)$this->request->getPost('minutes', 'int', 30)));
+            $appId = trim((string)$this->getBodyParam('app', ''));
+            $minutes = max(0, min(1440, (int)$this->getBodyParam('minutes', 30)));
             if (!empty($appId) && preg_match('/^[a-z0-9_-]{1,64}$/i', $appId)) {
                 $backend = new Backend();
                 $response = $backend->configdpRun('kiddogate unlock_app', [(string)$uuid, $appId, (string)$minutes]);
@@ -163,9 +176,9 @@ class ServiceController extends ApiMutableServiceControllerBase
     public function allowDomainAction()
     {
         if ($this->request->isPost()) {
-            $profileName = trim((string)$this->request->getPost('profile', 'string', ''));
-            $profileUuid = trim((string)$this->request->getPost('uuid', 'string', ''));
-            $domain = strtolower(trim((string)$this->request->getPost('domain', 'string', '')));
+            $profileName = trim((string)$this->getBodyParam('profile', ''));
+            $profileUuid = trim((string)$this->getBodyParam('uuid', ''));
+            $domain = strtolower(trim((string)$this->getBodyParam('domain', '')));
             if (!empty($domain) && (!empty($profileName) || !empty($profileUuid))) {
                 $mdl = new \OPNsense\KiddoGate\KiddoGate();
                 $targetNode = null;
@@ -200,9 +213,9 @@ class ServiceController extends ApiMutableServiceControllerBase
     public function relinkDeviceAction()
     {
         if ($this->request->isPost()) {
-            $devUuid = trim((string)$this->request->getPost('dev_uuid', 'string', ''));
-            $newMac = strtolower(trim((string)$this->request->getPost('mac_address', 'string', '')));
-            $newIp = trim((string)$this->request->getPost('ip_address', 'string', ''));
+            $devUuid = trim((string)$this->getBodyParam('dev_uuid', ''));
+            $newMac = strtolower(trim((string)$this->getBodyParam('mac_address', '')));
+            $newIp = trim((string)$this->getBodyParam('ip_address', ''));
             if (preg_match('/^[0-9a-f-]{36}$/i', $devUuid) &&
                 preg_match('/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i', $newMac) &&
                 filter_var($newIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
@@ -224,7 +237,7 @@ class ServiceController extends ApiMutableServiceControllerBase
     public function trustMacAction()
     {
         if ($this->request->isPost()) {
-            $mac = strtolower(trim((string)$this->request->getPost('mac_address', 'string', '')));
+            $mac = strtolower(trim((string)$this->getBodyParam('mac_address', '')));
             if ($mac === '__all__' || preg_match('/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i', $mac)) {
                 $backend = new Backend();
                 $raw = $backend->configdpRun('kiddogate trust_mac', [$mac]);
@@ -311,7 +324,7 @@ class ServiceController extends ApiMutableServiceControllerBase
     public function revokePairedPhoneAction($phoneId = null)
     {
         if ($this->request->isPost()) {
-            $pid = trim((string)($phoneId ?: $this->request->getPost('phone_id', 'string', '')));
+            $pid = trim((string)($phoneId ?: $this->getBodyParam('phone_id', '')));
             if (preg_match('/^[0-9a-f-]{36}$/i', $pid)) {
                 return $this->runRelayCli(['--revoke', $pid]);
             }

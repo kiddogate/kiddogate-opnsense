@@ -31,6 +31,8 @@ import sys
 import syslog
 import threading
 import time
+
+_REPLAY_THREAD_LOCK = threading.Lock()
 import urllib.parse
 import urllib.request
 import uuid
@@ -741,10 +743,11 @@ class RelayDispatcher:
         identity_path: str = IDENTITY_PATH,
         phones_path: str = PAIRED_PHONES_PATH,
         action_executor=None,
+        replay_path: Optional[str] = None,
     ):
         self.identity_path = identity_path
         self.phones_path = phones_path
-        self.replay_path = os.path.join(
+        self.replay_path = replay_path or os.path.join(
             os.path.dirname(identity_path) or "/var/db", "kiddogate_replay_cache.json"
         )
         self.action_executor = action_executor or execute_local_api_action
@@ -764,25 +767,44 @@ class RelayDispatcher:
         if not req_id or len(req_id) > 64:
             return False
         key = f"{phone_id}:{req_id}"
-        now = time.time()
-        # Prune expired entries (> 120s); NEVER evict unexpired entries (fail closed if saturated)
-        expired = [k for k, t in self._seen_req_ids.items() if now - t > 120]
-        for k in expired:
-            del self._seen_req_ids[k]
-        if key in self._seen_req_ids:
-            return False
-        if len(self._seen_req_ids) >= 2000:
-            _log("Replay cache saturated (2000 unexpired entries); failing closed")
-            return False
-        self._seen_req_ids[key] = now
-        try:
-            _atomic_write_json(self.replay_path, self._seen_req_ids, mode=0o600)
-        except Exception as e:
-            # Fail closed if replay cache persistence fails
-            self._seen_req_ids.pop(key, None)
-            _log(f"Replay cache persistence failed (failing closed): {e}")
-            return False
-        return True
+        lock_path = self.replay_path + ".lock"
+        with _REPLAY_THREAD_LOCK:
+            lock_fd = None
+            try:
+                os.makedirs(os.path.dirname(lock_path) or "/var/db", exist_ok=True)
+                lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                loaded = _read_json(self.replay_path, {})
+                now = time.time()
+                seen: Dict[str, float] = {
+                    str(k): float(v)
+                    for k, v in (loaded.items() if isinstance(loaded, dict) else [])
+                    if isinstance(v, (int, float)) and now - float(v) <= 120
+                }
+                if key in seen:
+                    self._seen_req_ids = seen
+                    return False
+                if len(seen) >= 2000:
+                    self._seen_req_ids = seen
+                    _log("Replay cache saturated (2000 unexpired entries); failing closed")
+                    return False
+                seen[key] = now
+                _atomic_write_json(self.replay_path, seen, mode=0o600)
+                self._seen_req_ids = seen
+                return True
+            except Exception as e:
+                _log(f"Replay cache persistence failed (failing closed): {e}")
+                return False
+            finally:
+                if lock_fd is not None:
+                    try:
+                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    except Exception:
+                        pass
+                    try:
+                        os.close(lock_fd)
+                    except Exception:
+                        pass
 
     def handle_rpc_envelope(self, envelope: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         self.last_error = ""

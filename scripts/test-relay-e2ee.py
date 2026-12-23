@@ -173,6 +173,7 @@ class TestRelayE2EE(unittest.TestCase):
         )
         now = time.time()
         dispatcher._seen_req_ids = {f"p1:req_{i}": now for i in range(2000)}
+        relay._atomic_write_json(dispatcher.replay_path, dispatcher._seen_req_ids, mode=0o600)
         # At capacity with unexpired entries, new request MUST fail closed and original entry MUST remain
         self.assertFalse(dispatcher._check_and_record_replay("p1", "req_overflow"))
         self.assertIn("p1:req_0", dispatcher._seen_req_ids)
@@ -290,6 +291,94 @@ class TestRelayE2EE(unittest.TestCase):
                 phones_path=self.phones_path,
                 lock_path=self.lock_path,
             )
+
+    def test_two_dispatchers_prevent_duplicate_rpc_execution(self):
+        """Regression test: LAN portal dispatcher and Relay WS dispatcher sharing replay_path execute a req_id at most ONCE."""
+        qr = relay.create_pairing_session(
+            lan_url="http://192.168.1.1:8088",
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+        )
+        phone = self._make_phone_keys()
+        relay.complete_pairing(
+            pairing_nonce=qr["pairing_nonce"],
+            phone_id=phone["phone_id"],
+            phone_sign_pub=phone["sign_pub"],
+            phone_box_pub=phone["box_pub"],
+            label="Pixel",
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+            phones_path=self.phones_path,
+            lock_path=self.lock_path,
+        )
+        replay_path = os.path.join(self.tmp.name, "shared_replay.json")
+        exec_count = [0]
+
+        def count_exec(act, params):
+            exec_count[0] += 1
+            return {"result": "ok", "count": exec_count[0]}
+
+        lan_disp = relay.RelayDispatcher(
+            identity_path=self.id_path,
+            phones_path=self.phones_path,
+            replay_path=replay_path,
+            action_executor=count_exec,
+        )
+        relay_disp = relay.RelayDispatcher(
+            identity_path=self.id_path,
+            phones_path=self.phones_path,
+            replay_path=replay_path,
+            action_executor=count_exec,
+        )
+        env = relay.encrypt_envelope(
+            kind="req",
+            router_id=qr["router_id"],
+            phone_id=phone["phone_id"],
+            req_id="req-dual-transport-1",
+            payload={"action": "pause", "params": {"uuid": "p1", "paused": 1}},
+            my_box_priv_b64=phone["box_priv"],
+            peer_box_pub_b64=qr["router_box_pub"],
+            my_sign_priv_b64=phone["sign_priv"],
+        )
+        r1 = lan_disp.handle_rpc_envelope(env)
+        r2 = relay_disp.handle_rpc_envelope(env)
+        self.assertIsNotNone(r1)
+        self.assertIsNone(r2)
+        self.assertEqual(exec_count[0], 1)
+
+    def test_access_request_rejects_duplicate_approval(self):
+        """Regression test: resolve_access_request must reject already-approved requests."""
+        from kiddogate import portal
+        orig_req_path = portal.REQUESTS_FILE_PATH
+        try:
+            portal.REQUESTS_FILE_PATH = os.path.join(self.tmp.name, "requests.json")
+            portal.configure_portal({
+                "load_config": lambda: {},
+                "load_state": lambda: {},
+                "save_state": lambda s: None,
+                "evaluate_profiles": lambda c, s, elapsed_sec=0: {},
+                "run_sync_cycle": lambda elapsed_sec=0: {},
+                "append_activity_event": lambda *a, **kw: None,
+                "clear_expired_pause_in_xml": lambda *a, **kw: None,
+                "log_info": lambda *a, **kw: None,
+            })
+            created = portal.create_access_request(
+                "192.168.1.125", "prof-1", "Daniel", "Pixel", "bedtime", "extra_15", "", "please"
+            )
+            self.assertEqual(created["result"], "ok")
+            # Second immediate request from same profile/IP is rate-limited
+            dup_req = portal.create_access_request(
+                "192.168.1.125", "prof-1", "Daniel", "Pixel", "bedtime", "extra_15", "", "again"
+            )
+            self.assertEqual(dup_req["result"], "rate_limited")
+            # First approval succeeds
+            first_res = portal.resolve_access_request(created["id"], "approve_15")
+            self.assertEqual(first_res["result"], "ok")
+            # Second approval of the same request MUST fail
+            second_res = portal.resolve_access_request(created["id"], "approve_15")
+            self.assertEqual(second_res["result"], "failed")
+        finally:
+            portal.REQUESTS_FILE_PATH = orig_req_path
 
 
 if __name__ == "__main__":
