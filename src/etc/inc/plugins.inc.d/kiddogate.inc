@@ -4,7 +4,8 @@
  * OPNsense firewall & service integration hook for os-kiddogate
  * Registers the service in the OPNsense UI and injects dynamic pf anchor & tables
  * so parental control blocks, per-profile app blocks, homework mode, and schedules
- * are enforced natively by pf at top priority (-200000).
+ * are enforced natively by pf in the automatic-rules priority band (50000-50025,
+ * strictly after OPNsense system/anti-lockout rules and before user/interface rules).
  */
 
 function kiddogate_services()
@@ -41,14 +42,14 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
 
     // Register NAT rdr anchor at head so external DNS queries (port 53) from managed child devices
     // in <kg_dns_rdr> are transparently redirected to OPNsense's local Unbound (127.0.0.1:53)
-    $fw->registerAnchor('kiddogate/*', 'rdr', -200000, 'head');
-    $fw->registerAnchor('kiddogate/*', 'fw', -200000, 'head');
+    $fw->registerAnchor('kiddogate/*', 'rdr', 50000, 'head');
+    $fw->registerAnchor('kiddogate/*', 'fw', 50000, 'head');
 
     // Transparent DNS Redirect (NAT Port 53 -> 127.0.0.1:53) for devices in <kg_dns_rdr>
     // Also redirect adult-filtered devices in <pc_family_dns> to Cloudflare Family DNS (1.1.1.3:53)
     // when they query external DNS, AND block known DoH/Private Relay endpoints.
     $fw->registerForwardRule(
-        -200000,
+        50000,
         [
             'protocol' => 'tcp/udp',
             'from' => '<kg_dns_rdr>',
@@ -68,7 +69,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
     // Also triggers native OS captive-portal popups (iOS/Android/Windows) on Pause/Bedtime/Quota Limit with zero CA certs.
     if ($kidsPortalOn) {
         $fw->registerForwardRule(
-            -200000,
+            50000,
             [
                 'protocol' => 'tcp',
                 'from' => '<kiddogate_blocked>',
@@ -83,9 +84,11 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
     }
 
     // 0. Allow local DNS (port 53) and the local KiddoGate Block Page (port 8088 / HTTPS 8448) for blocked devices
-    //    strictly above (-200005) the full internet block (-200000) so captive-portal popups & status pages load cleanly.
+    //    strictly above (50000) the full internet block (50005) so captive-portal popups & status pages load cleanly.
+    //    NOTE: OPNsense 26.7+ Firewall: Rules UI parses sort_order.charAt(0) as a rule-type bucket digit (0 = auto0),
+    //    so all plugin filter priorities MUST be positive integers in 10..99999 (never negative).
     $fw->registerFilterRule(
-        -200005,
+        50000,
         [
             'type' => 'pass',
             'quick' => true,
@@ -100,7 +103,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
         ]
     );
     $fw->registerFilterRule(
-        -200005,
+        50000,
         [
             'type' => 'pass',
             'quick' => true,
@@ -116,7 +119,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
     );
     if ($kidsPortalOn) {
         $fw->registerFilterRule(
-            -200005,
+            50000,
             [
                 'type' => 'pass',
                 'quick' => true,
@@ -134,7 +137,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
     // Allow newly quarantined unknown devices (<kg_quarantine>) to reach OPNsense WebGUI & /kiddogate/ (HTTPS 443)
     // so a brand-new parent device can ALWAYS sign in with Parent PIN and trust itself without lockout.
     $fw->registerFilterRule(
-        -200005,
+        50000,
         [
             'type' => 'pass',
             'quick' => true,
@@ -151,7 +154,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
 
     // 1. Paused / Bedtime / Quota-Exceeded / Quarantined devices full block
     $fw->registerFilterRule(
-        -200000,
+        50005,
         [
             'type' => 'block',
             'quick' => true,
@@ -164,7 +167,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
         ]
     );
     $fw->registerFilterRule(
-        -200000,
+        50005,
         [
             'type' => 'block',
             'quick' => true,
@@ -181,7 +184,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
     // Supports up to 12 completely independent child profiles with zero cross-profile rule leakage.
     for ($slot = 1; $slot <= 12; $slot++) {
         $fw->registerFilterRule(
-            -199990,
+            50010,
             [
                 'type' => 'block',
                 'quick' => true,
@@ -198,7 +201,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
 
     // 3. QUIC (UDP 443) & DNS-over-TLS (Port 853) bypass prevention for app-filtered / managed devices
     $fw->registerFilterRule(
-        -199985,
+        50015,
         [
             'type' => 'block',
             'quick' => true,
@@ -213,7 +216,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
         ]
     );
     $fw->registerFilterRule(
-        -199980,
+        50020,
         [
             'type' => 'block',
             'quick' => true,
@@ -228,7 +231,7 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
         ]
     );
     $fw->registerFilterRule(
-        -199975,
+        50025,
         [
             'type' => 'block',
             'quick' => true,
