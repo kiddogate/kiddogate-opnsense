@@ -22,7 +22,7 @@ PRIV_KEY="${KEY_DIR}/kiddogate.key"
 PUB_KEY="${KEY_DIR}/kiddogate.pub"
 
 PKG_NAME="os-kiddogate"
-PKG_VERSION="${PKG_VERSION:-3.3.7}"
+PKG_VERSION="${PKG_VERSION:-3.3.8}"
 REPO_URL="${REPO_URL:-https://pkg.kiddogate.com}"
 
 # 1. Ensure RSA-4096 signing keypair exists (NEVER commit or upload private key!)

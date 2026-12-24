@@ -353,8 +353,44 @@ def load_state() -> Dict:
     try:
         with open(STATE_FILE_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
+        if not isinstance(data, dict):
+            return default_state
+        # Repair any top-level keys whose JSON type was corrupted (e.g., `{}` turned into `[]`)
         for k, v in default_state.items():
-            data.setdefault(k, v)
+            cur = data.get(k)
+            if isinstance(v, int) and not isinstance(v, bool):
+                if not isinstance(cur, (int, float)) or isinstance(cur, bool):
+                    data[k] = v
+            elif k not in data or not isinstance(cur, type(v)):
+                data[k] = v
+        _dict_state_keys = (
+            "unknown_mac_first_seen", "managed_device_last_online", "quarantine_notified_macs",
+            "active_schedule_state", "temp_app_unlocks", "push_quota_notified", "last_paused_flag",
+            "temp_bypass_until", "safesearch_ip_cache", "pf_table_hashes", "ip_to_domain_map",
+            "managed_device_fp", "suricata_eve_offsets", "suricata_dynamic_blocks",
+            "suricata_app_usage", "suricata_app_bandwidth", "suricata_ip_to_app",
+            "suricata_webhook_rl", "suricata_device_fp", "push_dns_rl", "public_ip_ptr_cache",
+            "profile_slot_map", "last_profile_policy_hash",
+        )
+        for dk in _dict_state_keys:
+            if dk in data and not isinstance(data[dk], dict):
+                data[dk] = {}
+        for lk in ("suricata_l7_blocks", "suspicious_domains"):
+            if lk in data and not isinstance(data[lk], list):
+                data[lk] = []
+        # Repair nested 2-level maps whose inner `{}` may have been serialized as `[]`
+        _nested_dict_keys = (
+            "hourly_usage_seconds", "app_active_seconds", "suricata_app_last_seen",
+            "app_quota_usage_seconds", "app_last_seen", "temp_app_unlocks",
+            "suricata_dynamic_blocks", "suricata_app_usage", "suricata_app_bandwidth",
+            "history_7d", "device_history_7d",
+        )
+        for nk in _nested_dict_keys:
+            outer = data.get(nk)
+            if isinstance(outer, dict):
+                for sub_k, sub_v in list(outer.items()):
+                    if not isinstance(sub_v, dict):
+                        outer[sub_k] = {}
         if data.get("date") != today:
             # Archive yesterday's screen-time minutes into 7-day history before midnight rollover
             prev_date = data.get("date")

@@ -55,7 +55,8 @@ class ServiceController extends ApiMutableServiceControllerBase
             return $data;
         }
         return [
-            "status" => "unknown",
+            "status" => "error",
+            "error" => "live_status_failed",
             "profiles" => [],
             "raw" => trim($response)
         ];

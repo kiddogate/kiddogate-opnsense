@@ -170,32 +170,42 @@ foreach ($mdl->devices->device->iterateItems() as $dNode) {
 
 function pcLogSecurityAlert($ip, $msg) {
     $stPath = '/var/db/kiddogate_state.json';
+    $lockPath = $stPath . '.lock';
     if (!file_exists($stPath)) {
         return;
     }
-    $fp = @fopen($stPath, 'c+');
-    if (!$fp) {
+    $lfp = @fopen($lockPath, 'c');
+    if (!$lfp) {
         return;
     }
-    if (@flock($fp, LOCK_EX)) {
-        $raw = stream_get_contents($fp);
-        $st = json_decode((string)$raw, true);
-        if (is_array($st)) {
-            $ev = isset($st['activity_events']) && is_array($st['activity_events']) ? $st['activity_events'] : [];
-            array_unshift($ev, [
+    if (@flock($lfp, LOCK_EX)) {
+        $raw = @file_get_contents($stPath);
+        // IMPORTANT: Decode as PHP objects (not associative arrays) so empty JSON objects `{}`
+        // are preserved as `{}` instead of being corrupted into JSON arrays `[]`.
+        $st = ($raw !== false) ? json_decode((string)$raw, false) : null;
+        if (is_object($st)) {
+            $ev = (isset($st->activity_events) && is_array($st->activity_events)) ? $st->activity_events : [];
+            array_unshift($ev, (object)[
                 'timestamp' => date('Y-m-d H:i:s'),
                 'profile' => 'Security',
-                'action' => '⚠️ Failed Parent Sign-In',
-                'details' => $msg . ' (Source IP: ' . $ip . ')'
+                'type' => '⚠️ Failed Parent Sign-In',
+                'detail' => $msg . ' (Source IP: ' . $ip . ')'
             ]);
-            $st['activity_events'] = array_slice($ev, 0, 100);
-            ftruncate($fp, 0);
-            rewind($fp);
-            fwrite($fp, json_encode($st, JSON_PRETTY_PRINT));
+            $st->activity_events = array_slice($ev, 0, 150);
+            $encoded = json_encode($st, JSON_PRETTY_PRINT);
+            if ($encoded !== false) {
+                $tmpPath = $stPath . '.php.tmp.' . getmypid();
+                if (@file_put_contents($tmpPath, $encoded, LOCK_EX) !== false) {
+                    @chmod($tmpPath, 0600);
+                    @rename($tmpPath, $stPath);
+                } else {
+                    @unlink($tmpPath);
+                }
+            }
         }
-        @flock($fp, LOCK_UN);
+        @flock($lfp, LOCK_UN);
     }
-    @fclose($fp);
+    @fclose($lfp);
 
     // Rate-limited encrypted push alert for Failed Parent Sign-In (once per 5 min)
     $rlFile = '/tmp/kg_signin_push.ts';
@@ -424,7 +434,10 @@ switch ($action) {
     case 'bootstrap':
         // Return live status, profiles config, devices, schedules, feeds, services, general settings (+ activity logs on full bootstrap)
         $liveRaw = $backend->configdRun('kiddogate live_status');
-        $liveData = json_decode($liveRaw, true) ?: ['profiles' => []];
+        $liveParsed = json_decode((string)$liveRaw, true);
+        $liveData = is_array($liveParsed)
+            ? $liveParsed
+            : ['status' => 'error', 'error' => 'live_status_failed', 'profiles' => []];
 
         $isLite = ($action === 'bootstrap_lite') || (!empty($_GET['lite']) && $_GET['lite'] === '1');
         $actData = null;

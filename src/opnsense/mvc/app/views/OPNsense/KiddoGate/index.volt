@@ -310,7 +310,17 @@
                     unkBox.hide().empty();
                 }
 
-                if (!data || !data.profiles || data.profiles.length === 0) {
+                if (!data || data.status === 'error' || data.error) {
+                    container.html(
+                        '<div class="col-xs-12">' +
+                        '<div class="alert alert-danger">' +
+                        '<i class="fa fa-exclamation-triangle"></i> {{ lang._("Unable to load live KiddoGate status from the router daemon. Try restarting the KiddoGate service or checking the system logs.") }}' +
+                        '</div></div>'
+                    );
+                    return;
+                }
+
+                if (!data.profiles || data.profiles.length === 0) {
                     container.html(
                         '<div class="col-xs-12">' +
                         '<div class="alert alert-info">' +

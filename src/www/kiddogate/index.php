@@ -1618,6 +1618,16 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         pAllBtn.textContent = allPaused ? '▶️ Resume All' : '⏸️ Pause All';
         pAllBtn.className = 'btn btn-sm ' + (allPaused ? 'btn-success' : 'btn-amber');
       }
+      if (stateData && stateData.live && (stateData.live.status === 'error' || stateData.live.error)) {
+        container.innerHTML = `
+          <div class="card" style="padding:20px; border:1px solid rgba(239,68,68,0.45); background:rgba(239,68,68,0.08);">
+            <h3 style="margin:0 0 6px; font-weight:800; color:#f87171;">⚠️ Unable to Load Live Status</h3>
+            <p style="font-size:0.84rem; color:var(--muted); margin:0 0 12px;">The KiddoGate router daemon returned an error while loading live profile status. Your saved profiles are still intact — try refreshing or restarting the KiddoGate service in OPNsense.</p>
+            <button type="button" class="btn btn-brand btn-sm" onclick="loadBootstrap(false)">↻ Retry</button>
+          </div>
+        `;
+        return;
+      }
       if (liveProfiles.length === 0) {
         container.innerHTML = `
           <div class="card" style="padding:24px 20px; text-align:center;">
