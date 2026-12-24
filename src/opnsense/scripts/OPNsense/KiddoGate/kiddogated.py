@@ -5115,71 +5115,104 @@ def check_high_priority_dns_block_pushes(cfg: Dict, evaluated: Dict[str, Dict], 
         )
 
 
-def run_sync_cycle(elapsed_sec: int = 0) -> Dict:
+SYNC_PENDING_PATH = "/var/run/kiddogate_sync_pending"
+
+
+def run_sync_cycle(elapsed_sec: int = 0, coalesce: bool = False) -> Dict:
     lock_fd = None
     try:
         lock_fd = open(SYNC_LOCK_PATH, "w")
-        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+        if coalesce:
+            try:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                try:
+                    open(SYNC_PENDING_PATH, "w").close()
+                except Exception:
+                    pass
+                try:
+                    lock_fd.close()
+                except Exception:
+                    pass
+                return {
+                    "status": "coalesced",
+                    "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "profiles": []
+                }
+        else:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
     except Exception:
         lock_fd = None
     try:
-        cfg = load_config()
-        state = load_state()
-        evaluated = evaluate_profiles(cfg, state, elapsed_sec=elapsed_sec, allow_side_effects=True)
-        ids_restart_conf = sync_suricata_opnsense_conf(cfg, state)
-        ids_restart_rules = sync_suricata_rules(cfg, evaluated, state)
-        if ids_restart_conf or ids_restart_rules:
-            # Coalesce into AT MOST ONE Suricata restart so Netmap IPS never double-flaps LAN
-            subprocess.run(["/usr/local/sbin/configctl", "ids", "restart"],
-                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        process_suricata_eve(cfg, evaluated, state)
-        if elapsed_sec > 0:
-            check_high_priority_dns_block_pushes(cfg, evaluated, state)
-        sync_pf_firewall(cfg, evaluated, state)
-        sync_unbound_dns(cfg, evaluated, state)
-        # Merge any concurrent external mutations (bonus_minutes, temp_bypass_until, temp_app_unlocks)
-        # under the cross-process state transaction lock so concurrent CLI/portal writes are never lost!
-        with state_transaction() as disk_st:
-            for k_merge in ("bonus_minutes", "temp_bypass_until"):
-                cur_m = disk_st.get(k_merge)
-                if isinstance(cur_m, dict):
-                    tgt_m = state.setdefault(k_merge, {})
-                    for mk, mv in cur_m.items():
-                        if mk not in tgt_m or float(mv or 0) > float(tgt_m.get(mk) or 0):
-                            tgt_m[mk] = mv
-            cur_u = disk_st.get("temp_app_unlocks")
-            if isinstance(cur_u, dict):
-                tgt_u = state.setdefault("temp_app_unlocks", {})
-                for p_k, app_m in cur_u.items():
-                    if isinstance(app_m, dict):
-                        p_tgt = tgt_u.setdefault(p_k, {})
-                        for a_k, a_exp in app_m.items():
-                            if a_k not in p_tgt or float(a_exp or 0) > float(p_tgt.get(a_k) or 0):
-                                p_tgt[a_k] = a_exp
-            # Preserve any concurrent activity_events appended while sync was running
-            disk_evs = disk_st.get("activity_events")
-            if isinstance(disk_evs, list) and disk_evs:
-                cur_evs = state.get("activity_events") or []
-                seen_ev = {
-                    (e.get("timestamp"), e.get("profile"), e.get("type"), e.get("detail"))
-                    for e in cur_evs if isinstance(e, dict)
-                }
-                merged_evs = list(cur_evs)
-                for de in disk_evs:
-                    if isinstance(de, dict):
-                        ek = (de.get("timestamp"), de.get("profile"), de.get("type"), de.get("detail"))
-                        if ek not in seen_ev:
-                            seen_ev.add(ek)
-                            merged_evs.append(de)
-                merged_evs.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
-                state["activity_events"] = merged_evs[:150]
-            disk_st.clear()
-            disk_st.update(state)
-        return {
-            "status": "running" if cfg["general"]["enabled"] == "1" else "disabled",
-            "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "profiles": list(evaluated.values())
-        }
+        last_result: Dict = {}
+        cur_elapsed = elapsed_sec
+        for _pass in range(4):
+            try:
+                if os.path.exists(SYNC_PENDING_PATH):
+                    os.remove(SYNC_PENDING_PATH)
+            except Exception:
+                pass
+            cfg = load_config()
+            state = load_state()
+            evaluated = evaluate_profiles(cfg, state, elapsed_sec=cur_elapsed, allow_side_effects=True)
+            ids_restart_conf = sync_suricata_opnsense_conf(cfg, state)
+            ids_restart_rules = sync_suricata_rules(cfg, evaluated, state)
+            if ids_restart_conf or ids_restart_rules:
+                # Coalesce into AT MOST ONE Suricata restart so Netmap IPS never double-flaps LAN
+                subprocess.run(["/usr/local/sbin/configctl", "ids", "restart"],
+                               check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            process_suricata_eve(cfg, evaluated, state)
+            if cur_elapsed > 0:
+                check_high_priority_dns_block_pushes(cfg, evaluated, state)
+            sync_pf_firewall(cfg, evaluated, state)
+            sync_unbound_dns(cfg, evaluated, state)
+            # Merge any concurrent external mutations (bonus_minutes, temp_bypass_until, temp_app_unlocks)
+            # under the cross-process state transaction lock so concurrent CLI/portal writes are never lost!
+            with state_transaction() as disk_st:
+                for k_merge in ("bonus_minutes", "temp_bypass_until"):
+                    cur_m = disk_st.get(k_merge)
+                    if isinstance(cur_m, dict):
+                        tgt_m = state.setdefault(k_merge, {})
+                        for mk, mv in cur_m.items():
+                            if mk not in tgt_m or float(mv or 0) > float(tgt_m.get(mk) or 0):
+                                tgt_m[mk] = mv
+                cur_u = disk_st.get("temp_app_unlocks")
+                if isinstance(cur_u, dict):
+                    tgt_u = state.setdefault("temp_app_unlocks", {})
+                    for p_k, app_m in cur_u.items():
+                        if isinstance(app_m, dict):
+                            p_tgt = tgt_u.setdefault(p_k, {})
+                            for a_k, a_exp in app_m.items():
+                                if a_k not in p_tgt or float(a_exp or 0) > float(p_tgt.get(a_k) or 0):
+                                    p_tgt[a_k] = a_exp
+                # Preserve any concurrent activity_events appended while sync was running
+                disk_evs = disk_st.get("activity_events")
+                if isinstance(disk_evs, list) and disk_evs:
+                    cur_evs = state.get("activity_events") or []
+                    seen_ev = {
+                        (e.get("timestamp"), e.get("profile"), e.get("type"), e.get("detail"))
+                        for e in cur_evs if isinstance(e, dict)
+                    }
+                    merged_evs = list(cur_evs)
+                    for de in disk_evs:
+                        if isinstance(de, dict):
+                            ek = (de.get("timestamp"), de.get("profile"), de.get("type"), de.get("detail"))
+                            if ek not in seen_ev:
+                                seen_ev.add(ek)
+                                merged_evs.append(de)
+                    merged_evs.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+                    state["activity_events"] = merged_evs[:150]
+                disk_st.clear()
+                disk_st.update(state)
+            last_result = {
+                "status": "running" if cfg["general"]["enabled"] == "1" else "disabled",
+                "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "profiles": list(evaluated.values())
+            }
+            if not os.path.exists(SYNC_PENDING_PATH):
+                break
+            cur_elapsed = 0
+        return last_result
     finally:
         if lock_fd is not None:
             try:
@@ -5187,6 +5220,22 @@ def run_sync_cycle(elapsed_sec: int = 0) -> Dict:
                 lock_fd.close()
             except Exception:
                 pass
+
+
+def _trigger_async_sync() -> None:
+    """Kick off a detached --sync-once so interactive RPC/CLI actions return in <200ms
+    instead of blocking mobile LAN callers past their 6s timeout on Unbound/Suricata sync."""
+    try:
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--sync-once"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except Exception:
+        pass
 
 
 def adjust_quota(profile_uuid: str, reset: int, bonus_minutes: int) -> Dict:
@@ -5209,7 +5258,7 @@ def adjust_quota(profile_uuid: str, reset: int, bonus_minutes: int) -> Dict:
                     bypass_map[profile_uuid] = base_ts + (bonus_minutes * 60)
         used_out = state["quota_usage_seconds"].get(profile_uuid, 0)
         bonus_out = state["bonus_minutes"].get(profile_uuid, 0)
-    run_sync_cycle(elapsed_sec=0)
+    _trigger_async_sync()
     return {
         "result": "ok",
         "uuid": profile_uuid,
@@ -5235,7 +5284,7 @@ def unlock_app(profile_uuid: str, app_id: str, duration_minutes: int) -> Dict:
             until_str = ""
             append_activity_event(state, profile_uuid[:8], "App Relocked", f"Ended temporary unlock for '{app_l}'")
         state["dns_hash"] = ""
-    run_sync_cycle(elapsed_sec=0)
+    _trigger_async_sync()
     return {"result": "ok", "uuid": profile_uuid, "app": app_l, "until": until_str}
 
 
@@ -5453,7 +5502,7 @@ def relink_rotated_device(dev_uuid: str, new_mac: str, new_ip: str) -> Dict:
         )
         state["pf_rules_hash"] = ""
         state["dns_hash"] = ""
-    run_sync_cycle(elapsed_sec=0)
+    _trigger_async_sync()
     return {"result": "ok", "uuid": dev_uuid, "mac": new_mac_c, "ip": new_ip_c}
 
 
@@ -5479,8 +5528,8 @@ def clear_logs_and_counters() -> Dict:
         state["suricata_app_usage"] = {}
         state["app_quota_usage_seconds"] = {}
         state["pf_rules_hash"] = ""
-    # Reload anchor rules so anchor packet counters also reset cleanly to 0
-    run_sync_cycle(elapsed_sec=0)
+    # Reload anchor rules in background so anchor packet counters also reset cleanly to 0
+    _trigger_async_sync()
     return {"result": "ok"}
 
 
@@ -7147,7 +7196,7 @@ def main() -> None:
         return
 
     if args.sync_once:
-        res = run_sync_cycle(elapsed_sec=0)
+        res = run_sync_cycle(elapsed_sec=0, coalesce=True)
         print(json.dumps(res))
         return
 

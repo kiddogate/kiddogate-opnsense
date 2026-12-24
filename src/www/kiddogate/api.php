@@ -574,7 +574,7 @@ switch ($action) {
             $node->paused_until = ($paused && $duration > 0) ? date('Y-m-d H:i:s', time() + ($duration * 60)) : '';
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -591,7 +591,7 @@ switch ($action) {
             $node->homework_until = ($hw && $duration > 0) ? date('Y-m-d H:i:s', time() + ($duration * 60)) : '';
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -841,7 +841,7 @@ switch ($action) {
             foreach ($removedMacs as $rmMac) {
                 $backend->configdpRun('kiddogate trust_mac', [$rmMac]);
             }
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -941,7 +941,7 @@ switch ($action) {
             }
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
@@ -953,7 +953,7 @@ switch ($action) {
         if (!empty($uuid) && $mdl->schedules->schedule->del($uuid)) {
             $mdl->serializeToConfig();
             Config::getInstance()->save();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
             echo json_encode(['result' => 'ok']);
         } else {
             echo json_encode(['result' => 'failed']);
