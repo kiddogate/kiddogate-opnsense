@@ -61,6 +61,12 @@ def clear_expired_pause_in_xml(uid: str, f1: str, f2: str) -> None:
     fn = _HOOKS.get("clear_expired_pause_in_xml")
     if fn: fn(uid, f1, f2)
 def run_sync_cycle(elapsed_sec: int = 0) -> Dict: return _HOOKS["run_sync_cycle"](elapsed_sec=elapsed_sec)
+def trigger_async_sync() -> None:
+    fn = _HOOKS.get("trigger_async_sync")
+    if fn:
+        fn()
+    else:
+        run_sync_cycle(elapsed_sec=0)
 def get_primary_lan_ipv4() -> str: return _HOOKS["get_primary_lan_ipv4"]()
 
 # ==============================================================================
@@ -292,7 +298,7 @@ def resolve_access_request(req_id: str, action: str) -> Dict:
                     f"Parent granted +{mins}m temporary access to {(target_snap or {}).get('device_name', prof_name)}.",
                     True
                 )
-        run_sync_cycle(elapsed_sec=0)
+        trigger_async_sync()
 
     return {"result": "ok", "status": "approved", "granted_minutes": mins}
 

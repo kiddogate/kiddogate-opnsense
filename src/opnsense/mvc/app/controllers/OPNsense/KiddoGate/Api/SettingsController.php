@@ -147,7 +147,7 @@ class SettingsController extends ApiMutableModelControllerBase
                 Config::getInstance()->save();
 
                 $backend = new Backend();
-                $backend->configdRun('kiddogate sync');
+                $backend->configdRun('kiddogate sync', true);
 
                 $result = [
                     "result" => "saved",
@@ -192,7 +192,7 @@ class SettingsController extends ApiMutableModelControllerBase
                 Config::getInstance()->save();
 
                 $backend = new Backend();
-                $backend->configdRun('kiddogate sync');
+                $backend->configdRun('kiddogate sync', true);
 
                 $result = [
                     "result" => "saved",

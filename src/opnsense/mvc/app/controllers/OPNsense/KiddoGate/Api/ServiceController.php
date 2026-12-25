@@ -38,7 +38,7 @@ class ServiceController extends ApiMutableServiceControllerBase
         $result = parent::reconfigureAction();
         if ($this->request->isPost() && is_array($result) && ($result['status'] ?? '') === 'ok') {
             $backend = new Backend();
-            $backend->configdRun('kiddogate sync');
+            $backend->configdRun('kiddogate sync', true);
         }
         return $result;
     }
@@ -180,7 +180,8 @@ class ServiceController extends ApiMutableServiceControllerBase
             $profileName = trim((string)$this->getBodyParam('profile', ''));
             $profileUuid = trim((string)$this->getBodyParam('uuid', ''));
             $domain = strtolower(trim((string)$this->getBodyParam('domain', '')));
-            if (!empty($domain) && (!empty($profileName) || !empty($profileUuid))) {
+            $validDomain = strlen($domain) <= 253 && (bool)preg_match('/^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i', $domain);
+            if ($validDomain && (!empty($profileName) || !empty($profileUuid))) {
                 $mdl = new \OPNsense\KiddoGate\KiddoGate();
                 $targetNode = null;
                 foreach ($mdl->profiles->profile->iterateItems() as $pUuid => $pNode) {
@@ -198,7 +199,7 @@ class ServiceController extends ApiMutableServiceControllerBase
                         $mdl->serializeToConfig();
                         \OPNsense\Core\Config::getInstance()->save();
                         $backend = new Backend();
-                        $backend->configdRun('kiddogate sync');
+                        $backend->configdRun('kiddogate sync', true);
                     }
                     return ["result" => "ok", "domain" => $domain];
                 }

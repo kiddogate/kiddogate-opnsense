@@ -110,6 +110,22 @@ def check_python_file(path):
     if os.path.basename(path) != "check-code.py" and ("str(" + "hash(") in src:
         fail(f"{rel}: non-deterministic str(hash(...)) found (use hashlib.sha256)")
 
+    # Regression guard: in kiddogated.py, no direct save_state() calls outside state_transaction() / save_state()
+    if os.path.basename(path) == "kiddogated.py":
+        direct_saves = []
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if node.name in ("state_transaction", "save_state"):
+                continue
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "save_state":
+                    direct_saves.append(f"{node.name}() L{sub.lineno}")
+        if direct_saves:
+            fail(f"{rel}: direct save_state() outside state_transaction(): " + ", ".join(direct_saves[:8]))
+        else:
+            ok(f"State transaction guard OK: {rel} (no direct save_state calls)")
+
 
 def check_xml_file(path):
     rel = os.path.relpath(path, ROOT)
@@ -130,6 +146,33 @@ def check_php_file(path):
             fail(f"PHP lint FAILED in {rel}: {res.stderr.strip() or res.stdout.strip()}")
     except FileNotFoundError:
         pass
+
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        src = f.read()
+
+    # Regression guard: no synchronous configdRun('kiddogate sync') (blocks past mobile 6s LAN timeout)
+    sync_hits = re.findall(r"configdRun\(\s*['\"]kiddogate sync['\"]\s*\)", src)
+    if sync_hits:
+        fail(f"{rel}: synchronous configdRun('kiddogate sync') found ({len(sync_hits)}x) — pass , true for async sync")
+
+    # Regression guard: no associative-array json_decode(..., true) on kiddogate_state.json ({} -> [] corruption)
+    if "kiddogate_state.json" in src:
+        lines = src.splitlines()
+        bad_decode = []
+        for idx, line in enumerate(lines):
+            if "kiddogate_state.json" in line:
+                window = "\n".join(lines[idx:idx + 16])
+                if re.search(r"json_decode\(\s*(?:\(string\)\s*)?\$raw\s*,\s*true\s*\)", window):
+                    bad_decode.append(idx + 1)
+        if bad_decode:
+            fail(f"{rel}: json_decode($raw, true) near kiddogate_state.json (lines {bad_decode}) — decode as object (false) so {{}} stays {{}}")
+
+    # Regression guard: no negative rule priorities in kiddogate.inc (breaks OPNsense 26.7 Firewall: Rules UI)
+    if os.path.basename(path) == "kiddogate.inc":
+        if re.search(r"register(?:Filter|Forward)Rule\(\s*-", src):
+            fail(f"{rel}: negative priority in registerFilterRule/registerForwardRule — use positive 50000-50025 band")
+        else:
+            ok(f"OPNsense 26.7 rule-priority guard OK: {rel}")
 
 
 def check_sh_file(path):

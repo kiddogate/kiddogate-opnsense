@@ -346,7 +346,8 @@ def load_state() -> Dict:
         "device_history_7d": {},
         "activity_events": [],
         "known_randomized_macs": [],
-        "last_asn_update_ts": 0
+        "last_asn_update_ts": 0,
+        "state_reset_epoch": 0
     }
     if not os.path.exists(STATE_FILE_PATH):
         return default_state
@@ -544,14 +545,16 @@ def update_community_feeds(state: Dict = None) -> Dict:
         pass
 
     if state is not None:
-        state["last_feeds_update_ts"] = int(time.time())
-        append_activity_event(
-            state,
-            "System",
-            "Community Feeds Update",
-            f"Downloaded {total_domains} category blocklist domains across {len(categories_data)} categories."
-        )
-        save_state(state)
+        ts_val = int(time.time())
+        with state_transaction() as tx:
+            tx["last_feeds_update_ts"] = ts_val
+            append_activity_event(
+                tx,
+                "System",
+                "Community Feeds Update",
+                f"Downloaded {total_domains} category blocklist domains across {len(categories_data)} categories."
+            )
+        state["last_feeds_update_ts"] = ts_val
 
     return {
         "result": "ok",
@@ -610,9 +613,11 @@ def update_asn_prefixes_from_bgp(state: Dict = None) -> Dict:
         pass
 
     if state is not None:
-        state["last_asn_update_ts"] = int(time.time())
-        append_activity_event(state, "System", "ASN Prefix Update", f"Refreshed {updated_count} BGP IPv4 prefixes across {len(asn_to_v4)} ASNs.")
-        save_state(state)
+        ts_val = int(time.time())
+        with state_transaction() as tx:
+            tx["last_asn_update_ts"] = ts_val
+            append_activity_event(tx, "System", "ASN Prefix Update", f"Refreshed {updated_count} BGP IPv4 prefixes across {len(asn_to_v4)} ASNs.")
+        state["last_asn_update_ts"] = ts_val
 
     return {
         "result": "ok",
@@ -5130,15 +5135,20 @@ def run_sync_cycle(elapsed_sec: int = 0, coalesce: bool = False) -> Dict:
                     open(SYNC_PENDING_PATH, "w").close()
                 except Exception:
                     pass
+                # Double-check lock once after touching SYNC_PENDING_PATH to close the race window
+                # where the active holder checked the pending flag right before releasing the lock.
                 try:
-                    lock_fd.close()
-                except Exception:
-                    pass
-                return {
-                    "status": "coalesced",
-                    "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "profiles": []
-                }
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    try:
+                        lock_fd.close()
+                    except Exception:
+                        pass
+                    return {
+                        "status": "coalesced",
+                        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "profiles": []
+                    }
         else:
             fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
     except Exception:
@@ -5168,42 +5178,51 @@ def run_sync_cycle(elapsed_sec: int = 0, coalesce: bool = False) -> Dict:
             sync_unbound_dns(cfg, evaluated, state)
             # Merge any concurrent external mutations (bonus_minutes, temp_bypass_until, temp_app_unlocks)
             # under the cross-process state transaction lock so concurrent CLI/portal writes are never lost!
+            reset_interrupted = False
             with state_transaction() as disk_st:
-                for k_merge in ("bonus_minutes", "temp_bypass_until"):
-                    cur_m = disk_st.get(k_merge)
-                    if isinstance(cur_m, dict):
-                        tgt_m = state.setdefault(k_merge, {})
-                        for mk, mv in cur_m.items():
-                            if mk not in tgt_m or float(mv or 0) > float(tgt_m.get(mk) or 0):
-                                tgt_m[mk] = mv
-                cur_u = disk_st.get("temp_app_unlocks")
-                if isinstance(cur_u, dict):
-                    tgt_u = state.setdefault("temp_app_unlocks", {})
-                    for p_k, app_m in cur_u.items():
-                        if isinstance(app_m, dict):
-                            p_tgt = tgt_u.setdefault(p_k, {})
-                            for a_k, a_exp in app_m.items():
-                                if a_k not in p_tgt or float(a_exp or 0) > float(p_tgt.get(a_k) or 0):
-                                    p_tgt[a_k] = a_exp
-                # Preserve any concurrent activity_events appended while sync was running
-                disk_evs = disk_st.get("activity_events")
-                if isinstance(disk_evs, list) and disk_evs:
-                    cur_evs = state.get("activity_events") or []
-                    seen_ev = {
-                        (e.get("timestamp"), e.get("profile"), e.get("type"), e.get("detail"))
-                        for e in cur_evs if isinstance(e, dict)
-                    }
-                    merged_evs = list(cur_evs)
-                    for de in disk_evs:
-                        if isinstance(de, dict):
-                            ek = (de.get("timestamp"), de.get("profile"), de.get("type"), de.get("detail"))
-                            if ek not in seen_ev:
-                                seen_ev.add(ek)
-                                merged_evs.append(de)
-                    merged_evs.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
-                    state["activity_events"] = merged_evs[:150]
-                disk_st.clear()
-                disk_st.update(state)
+                if int(disk_st.get("state_reset_epoch", 0) or 0) != int(state.get("state_reset_epoch", 0) or 0):
+                    # A concurrent reset/clear/relock happened while this sync pass was in flight;
+                    # do not overwrite disk_st with our pre-reset snapshot — rerun a fresh pass instead.
+                    reset_interrupted = True
+                else:
+                    for k_merge in ("bonus_minutes", "temp_bypass_until"):
+                        cur_m = disk_st.get(k_merge)
+                        if isinstance(cur_m, dict):
+                            tgt_m = state.setdefault(k_merge, {})
+                            for mk, mv in cur_m.items():
+                                if mk not in tgt_m or float(mv or 0) > float(tgt_m.get(mk) or 0):
+                                    tgt_m[mk] = mv
+                    cur_u = disk_st.get("temp_app_unlocks")
+                    if isinstance(cur_u, dict):
+                        tgt_u = state.setdefault("temp_app_unlocks", {})
+                        for p_k, app_m in cur_u.items():
+                            if isinstance(app_m, dict):
+                                p_tgt = tgt_u.setdefault(p_k, {})
+                                for a_k, a_exp in app_m.items():
+                                    if a_k not in p_tgt or float(a_exp or 0) > float(p_tgt.get(a_k) or 0):
+                                        p_tgt[a_k] = a_exp
+                    # Preserve any concurrent activity_events appended while sync was running
+                    disk_evs = disk_st.get("activity_events")
+                    if isinstance(disk_evs, list) and disk_evs:
+                        cur_evs = state.get("activity_events") or []
+                        seen_ev = {
+                            (e.get("timestamp"), e.get("profile"), e.get("type"), e.get("detail"))
+                            for e in cur_evs if isinstance(e, dict)
+                        }
+                        merged_evs = list(cur_evs)
+                        for de in disk_evs:
+                            if isinstance(de, dict):
+                                ek = (de.get("timestamp"), de.get("profile"), de.get("type"), de.get("detail"))
+                                if ek not in seen_ev:
+                                    seen_ev.add(ek)
+                                    merged_evs.append(de)
+                        merged_evs.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+                        state["activity_events"] = merged_evs[:150]
+                    disk_st.clear()
+                    disk_st.update(state)
+            if reset_interrupted:
+                cur_elapsed = 0
+                continue
             last_result = {
                 "status": "running" if cfg["general"]["enabled"] == "1" else "disabled",
                 "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -5245,9 +5264,12 @@ def adjust_quota(profile_uuid: str, reset: int, bonus_minutes: int) -> Dict:
             state.setdefault("app_quota_usage_seconds", {})[profile_uuid] = {}
             state.setdefault("bonus_minutes", {})[profile_uuid] = 0
             state.setdefault("temp_bypass_until", {}).pop(profile_uuid, None)
+            state["state_reset_epoch"] = int(state.get("state_reset_epoch", 0) or 0) + 1
         if bonus_minutes != 0:
             curr_bonus = int(state.setdefault("bonus_minutes", {}).get(profile_uuid, 0))
             state["bonus_minutes"][profile_uuid] = max(0, curr_bonus + bonus_minutes)
+            if bonus_minutes < 0:
+                state["state_reset_epoch"] = int(state.get("state_reset_epoch", 0) or 0) + 1
             if bonus_minutes > 0:
                 last_st = str(state.get("last_effective_state", {}).get(profile_uuid, "")).lower()
                 bypass_map = state.setdefault("temp_bypass_until", {})
@@ -5282,6 +5304,7 @@ def unlock_app(profile_uuid: str, app_id: str, duration_minutes: int) -> Dict:
         else:
             unlocks.pop(app_l, None)
             until_str = ""
+            state["state_reset_epoch"] = int(state.get("state_reset_epoch", 0) or 0) + 1
             append_activity_event(state, profile_uuid[:8], "App Relocked", f"Ended temporary unlock for '{app_l}'")
         state["dns_hash"] = ""
     _trigger_async_sync()
@@ -5335,18 +5358,9 @@ def trust_device_mac(mac_arg: str) -> Dict:
     Apple Watch / rotating-MAC trusted devices stay dismissed across MAC rotations without silencing generic 'iPhone'/'Android'.
     """
     state = load_state()
-    trusted_macs, trusted_hosts = load_trusted_devices(state)
     dhcp_by_mac, _ = get_live_dhcp_hostnames()
     mac_c = (mac_arg or "").strip().lower()
-
-    def _add_mac_and_host(m_val: str) -> None:
-        m_l = m_val.strip().lower()
-        if not m_l:
-            return
-        trusted_macs.add(m_l)
-        dh = (dhcp_by_mac.get(m_l) or "").strip()
-        if dh and not is_generic_device_hostname(dh):
-            trusted_hosts.add(dh.lower())
+    macs_to_add: List[str] = []
 
     if mac_c == "__all__":
         cfg = load_config()
@@ -5358,11 +5372,28 @@ def trust_device_mac(mac_arg: str) -> Dict:
                 configured_macs.add(hm.lower())
         for m in get_arp_mac_to_ip().keys():
             if m.lower() not in configured_macs:
-                _add_mac_and_host(m)
+                macs_to_add.append(m)
     elif mac_c:
-        _add_mac_and_host(mac_c)
+        macs_to_add.append(mac_c)
 
-    save_trusted_devices(trusted_macs, trusted_hosts)
+    tdir = os.path.dirname(TRUSTED_DEVICES_PATH) or "/var/db"
+    os.makedirs(tdir, exist_ok=True)
+    lock_path = TRUSTED_DEVICES_PATH + ".lock"
+    with open(lock_path, "a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            trusted_macs, trusted_hosts = load_trusted_devices(state)
+            for m_val in macs_to_add:
+                m_l = m_val.strip().lower()
+                if not m_l:
+                    continue
+                trusted_macs.add(m_l)
+                dh = (dhcp_by_mac.get(m_l) or "").strip()
+                if dh and not is_generic_device_hostname(dh):
+                    trusted_hosts.add(dh.lower())
+            save_trusted_devices(trusted_macs, trusted_hosts)
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
     return {"result": "ok", "trusted_count": len(trusted_macs), "trusted_hostnames": len(trusted_hosts)}
 
 
@@ -5528,6 +5559,7 @@ def clear_logs_and_counters() -> Dict:
         state["suricata_app_usage"] = {}
         state["app_quota_usage_seconds"] = {}
         state["pf_rules_hash"] = ""
+        state["state_reset_epoch"] = int(state.get("state_reset_epoch", 0) or 0) + 1
     # Reload anchor rules in background so anchor packet counters also reset cleanly to 0
     _trigger_async_sync()
     return {"result": "ok"}
@@ -5783,6 +5815,7 @@ def _init_portal_hooks() -> None:
         "append_activity_event": append_activity_event,
         "clear_expired_pause_in_xml": clear_expired_pause_in_xml,
         "run_sync_cycle": run_sync_cycle,
+        "trigger_async_sync": _trigger_async_sync,
         "get_primary_lan_ipv4": get_primary_lan_ipv4,
         "send_webhook": send_webhook_notification
     })
@@ -6121,6 +6154,7 @@ def get_activity_logs_payload() -> Dict:
     }
 
     ptr_cache: Dict[str, str] = state.setdefault("public_ip_ptr_cache", {})
+    ptr_new_entries: Dict[str, str] = {}
     ptr_cache_dirty = False
     ptr_live_budget = [10]
 
@@ -6174,6 +6208,7 @@ def get_activity_logs_payload() -> Dict:
         except Exception:
             pass
         ptr_cache[clean_ip] = ptr_host
+        ptr_new_entries[clean_ip] = ptr_host
         ptr_cache_dirty = True
         return ptr_host
 
@@ -6722,8 +6757,13 @@ def get_activity_logs_payload() -> Dict:
                 "details": dns_detail_items[:120]
             })
 
-    if ptr_cache_dirty:
-        save_state(state)
+    if ptr_cache_dirty and ptr_new_entries:
+        with state_transaction() as tx:
+            c_map = tx.setdefault("public_ip_ptr_cache", {})
+            c_map.update(ptr_new_entries)
+            if len(c_map) > 500:
+                for old_k in list(c_map.keys())[:-500]:
+                    c_map.pop(old_k, None)
 
     dns_blocks.sort(
         key=lambda x: (
