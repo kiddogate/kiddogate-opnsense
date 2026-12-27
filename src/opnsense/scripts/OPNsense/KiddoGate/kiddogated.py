@@ -372,6 +372,7 @@ def load_state() -> Dict:
             "suricata_app_usage", "suricata_app_bandwidth", "suricata_ip_to_app",
             "suricata_webhook_rl", "suricata_device_fp", "push_dns_rl", "public_ip_ptr_cache",
             "profile_slot_map", "last_profile_policy_hash",
+            "shared_cdn_ips", "shared_cdn_prefixes",
         )
         for dk in _dict_state_keys:
             if dk in data and not isinstance(data[dk], dict):
@@ -567,48 +568,102 @@ def update_community_feeds(state: Dict = None) -> Dict:
 def update_asn_prefixes_from_bgp(state: Dict = None) -> Dict:
     """
     Query RIPE Stat BGP Announced Prefixes API for official IPv4 CIDRs of major services:
-    Meta/Facebook (AS32934), TikTok/ByteDance (AS138699, AS396986), Roblox (AS22697),
+    TikTok/ByteDance (AS138699, AS396986), Roblox (AS22697),
     Steam/Valve (AS32590), Netflix (AS2906), Twitch (AS46489).
-    Caches results in `/var/db/kiddogate_asn_cache.json`.
+    Caches results atomically in `/var/db/kiddogate_asn_cache.json`.
     """
+    prev_prefixes: Dict[str, List[str]] = {}
+    asn_prefixes: Dict[str, List[str]] = {}
+    if os.path.exists(ASN_CACHE_PATH):
+        try:
+            with open(ASN_CACHE_PATH, "r", encoding="utf-8") as f:
+                raw_cache = json.load(f)
+                if isinstance(raw_cache, dict):
+                    if isinstance(raw_cache.get("prefixes"), dict):
+                        prev_prefixes = raw_cache["prefixes"]
+                    if isinstance(raw_cache.get("asn_prefixes"), dict):
+                        asn_prefixes = {
+                            str(k): list(v)
+                            for k, v in raw_cache["asn_prefixes"].items()
+                            if isinstance(v, list)
+                        }
+        except Exception:
+            pass
+
     unique_asns: Set[str] = set()
     for asn_list in SERVICE_ASNS.values():
         unique_asns.update(asn_list)
 
-    asn_to_v4: Dict[str, List[str]] = {}
-    for asn in sorted(unique_asns):
+    def _fetch_asn(asn: str) -> Tuple[str, List[str]]:
         url = f"https://stat.ripe.net/data/announced-prefixes/data.json?resource={asn}"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "OPNsense-KiddoGate/3.0"})
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
-                payload = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="ignore"))
-                prefixes = payload.get("data", {}).get("prefixes", [])
-                v4_list = []
-                for p_obj in prefixes:
-                    pfx = (p_obj.get("prefix") or "").strip()
-                    if pfx and ":" not in pfx and re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", pfx):
-                        v4_list.append(pfx)
-                if v4_list:
-                    asn_to_v4[asn] = sorted(set(v4_list))
-        except Exception as exc:
-            log_info(f"ASN update query failed for {asn}: {exc}")
+        last_exc = None
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "OPNsense-KiddoGate/3.0"})
+                with urllib.request.urlopen(req, timeout=12.0) as resp:
+                    payload = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="ignore"))
+                    prefixes = payload.get("data", {}).get("prefixes", [])
+                    v4_list = []
+                    for p_obj in prefixes:
+                        pfx = (p_obj.get("prefix") or "").strip()
+                        if pfx and ":" not in pfx and re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", pfx):
+                            v4_list.append(pfx)
+                    if v4_list:
+                        return asn, sorted(set(v4_list))
+            except Exception as exc:
+                last_exc = exc
+        if last_exc is not None:
+            log_info(f"ASN update query failed for {asn}: {last_exc}")
+        return asn, []
 
-    service_prefixes: Dict[str, List[str]] = load_asn_cache()
+    fetched_asns = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        for asn, v4_list in pool.map(_fetch_asn, sorted(unique_asns)):
+            if v4_list:
+                asn_prefixes[asn] = v4_list
+                fetched_asns += 1
+
+    # Prune obsolete ASN entries not in SERVICE_ASNS
+    asn_prefixes = {k: v for k, v in asn_prefixes.items() if k in unique_asns and v}
+
+    service_prefixes: Dict[str, List[str]] = {}
     updated_count = 0
     for svc_name, asn_list in SERVICE_ASNS.items():
         merged: Set[str] = set()
         for asn in asn_list:
-            if asn in asn_to_v4:
-                merged.update(asn_to_v4[asn])
+            cached_v4 = asn_prefixes.get(asn)
+            if cached_v4:
+                merged.update(cached_v4)
         if merged:
             service_prefixes[svc_name] = sorted(merged)
             updated_count += len(merged)
+        elif svc_name in prev_prefixes and isinstance(prev_prefixes[svc_name], list):
+            service_prefixes[svc_name] = prev_prefixes[svc_name]
+            updated_count += len(prev_prefixes[svc_name])
 
     ts_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:
-        os.makedirs(os.path.dirname(ASN_CACHE_PATH), exist_ok=True)
-        with open(ASN_CACHE_PATH, "w", encoding="utf-8") as f:
-            json.dump({"updated_at": ts_str, "prefixes": service_prefixes}, f, indent=2)
+        cache_dir = os.path.dirname(ASN_CACHE_PATH)
+        os.makedirs(cache_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".kg_asn_", dir=cache_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "updated_at": ts_str,
+                        "prefixes": service_prefixes,
+                        "asn_prefixes": asn_prefixes,
+                    },
+                    f,
+                    indent=2,
+                )
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, ASN_CACHE_PATH)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
     except Exception:
         pass
 
@@ -616,13 +671,14 @@ def update_asn_prefixes_from_bgp(state: Dict = None) -> Dict:
         ts_val = int(time.time())
         with state_transaction() as tx:
             tx["last_asn_update_ts"] = ts_val
-            append_activity_event(tx, "System", "ASN Prefix Update", f"Refreshed {updated_count} BGP IPv4 prefixes across {len(asn_to_v4)} ASNs.")
+            append_activity_event(tx, "System", "ASN Prefix Update", f"Refreshed {updated_count} BGP IPv4 prefixes across {fetched_asns}/{len(unique_asns)} ASNs.")
         state["last_asn_update_ts"] = ts_val
 
     return {
         "result": "ok",
         "updated_at": ts_str,
-        "asns_queried": list(unique_asns),
+        "asns_queried": sorted(unique_asns),
+        "asns_fetched": fetched_asns,
         "total_prefixes": updated_count,
         "services": {k: len(v) for k, v in service_prefixes.items()}
     }
@@ -3092,35 +3148,156 @@ def evaluate_profiles(cfg: Dict, state: Dict, elapsed_sec: int = 0, allow_side_e
     return evaluated
 
 
-def resolve_domains_to_ips(domains: Set[str], domain_labels: Dict[str, str] = None) -> Tuple[Set[str], Dict[str, str]]:
+SHARED_CDN_CNAME_SUFFIXES = (
+    "akamaiedge.net", "akamai.net", "akadns.net", "edgesuite.net", "edgekey.net",
+    "akamaitechnologies.com", "akamaihd.net",
+    "fastly.net", "fastlylb.net", "fastly-edge.com",
+    "cloudfront.net", "cloudflare.net", "cloudflare.com", "cdn.cloudflare.net",
+    "azureedge.net", "azurefd.net", "trafficmanager.net",
+    "edgecastcdn.net", "llnwd.net", "footprint.net", "hwcdn.net",
+    "incapdns.net", "impervadns.net", "stackpathdns.com", "cdngc.net",
+    "gcdn.co", "cdn77.org", "b-cdn.net",
+)
+
+_SHARED_CDN_NETS = tuple(
+    ipaddress.ip_network(c, strict=False) for c in (
+        # Akamai
+        "23.0.0.0/12", "23.32.0.0/11", "23.64.0.0/14", "23.192.0.0/11",
+        "104.64.0.0/10", "184.24.0.0/13", "184.50.0.0/15", "184.84.0.0/14",
+        "2.16.0.0/13", "95.100.0.0/15",
+        # Cloudflare
+        "104.16.0.0/12", "172.64.0.0/13", "162.158.0.0/15", "108.162.192.0/18",
+        "188.114.96.0/20", "190.93.240.0/20", "197.234.240.0/22", "198.41.128.0/17",
+        "141.101.64.0/18",
+        # Fastly
+        "151.101.0.0/16", "199.232.0.0/16", "146.75.0.0/16",
+        # CloudFront
+        "13.32.0.0/15", "13.224.0.0/14", "18.64.0.0/14", "18.160.0.0/12",
+        "52.84.0.0/15", "54.182.0.0/16", "54.192.0.0/16", "54.230.0.0/16",
+        "99.84.0.0/16", "143.204.0.0/16", "205.251.192.0/19",
+        # Google SafeSearch / Restricted Mode VIPs
+        "216.239.38.119/32", "216.239.38.120/32",
+    )
+)
+
+
+def _host_is_shared_cdn(hostname: str) -> bool:
+    h = (hostname or "").lower().rstrip(".")
+    if not h:
+        return False
+    return any(h == sfx or h.endswith("." + sfx) for sfx in SHARED_CDN_CNAME_SUFFIXES)
+
+
+def is_shared_cdn_ip(ip_str: str, state: Dict = None) -> bool:
+    clean = str(ip_str or "").split("/")[0].split(":")[0].strip()
+    try:
+        addr = ipaddress.IPv4Address(clean)
+    except ValueError:
+        return False
+    if any(addr in net for net in _SHARED_CDN_NETS):
+        return True
+    if isinstance(state, dict):
+        now_c = time.time()
+        cdn_ips = state.get("shared_cdn_ips")
+        if isinstance(cdn_ips, dict) and float(cdn_ips.get(clean, 0) or 0) > now_c:
+            return True
+        parts = clean.split(".")
+        if len(parts) == 4:
+            pfx = f"{parts[0]}.{parts[1]}.{parts[2]}."
+            cdn_pfxs = state.get("shared_cdn_prefixes")
+            if isinstance(cdn_pfxs, dict) and float(cdn_pfxs.get(pfx, 0) or 0) > now_c:
+                return True
+    return False
+
+
+def resolve_domains_to_ips(domains: Set[str], domain_labels: Dict[str, str] = None, state: Dict = None) -> Tuple[Set[str], Dict[str, str]]:
     """
     Resolve app & category domains to IPv4 addresses for pf table enforcement,
     and return both `(resolved_ips, ip_to_domain_service_map)` so the GUI can display
     which exact domain & app/category each blocked IP belongs to!
+    Shared multi-tenant CDN / ISP-cache IPs (Akamai, Fastly, Cloudflare, CloudFront, etc.)
+    detected via CNAME chain or CIDR are excluded from `<kg_dst_N>` so blocking one app
+    never collateral-blocks unrelated services sharing the same edge node.
     """
     resolved: Set[str] = set()
     ip_label_map: Dict[str, str] = {}
     d_labels = domain_labels or {}
 
-    def query_upstream_a_records(qdomain: str, dns_server: str = "1.1.1.1") -> List[str]:
+    def _read_dns_name(buf: bytes, off: int) -> Tuple[str, int]:
+        labels: List[str] = []
+        jumped = False
+        orig_off = off
+        steps = 0
+        while off < len(buf) and steps < 32:
+            steps += 1
+            ln = buf[off]
+            if ln == 0:
+                if not jumped:
+                    orig_off = off + 1
+                break
+            if (ln & 0xC0) == 0xC0:
+                if off + 1 >= len(buf):
+                    if not jumped:
+                        orig_off = len(buf)
+                    break
+                if not jumped:
+                    orig_off = off + 2
+                off = ((ln & 0x3F) << 8) | buf[off + 1]
+                jumped = True
+                continue
+            off += 1
+            if off + ln > len(buf):
+                if not jumped:
+                    orig_off = len(buf)
+                break
+            labels.append(buf[off:off + ln].decode("ascii", errors="ignore"))
+            off += ln
+        return ".".join(labels).lower().rstrip("."), orig_off
+
+    def query_upstream_dns(qdomain: str, dns_server: str = "1.1.1.1") -> Tuple[List[str], bool]:
         ips: List[str] = []
+        cnames: List[str] = []
         try:
             qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in qdomain.split(".") if p) + b"\x00"
             pkt = struct.pack(">HHHHHH", 0x4321, 0x0100, 1, 0, 0, 0) + qname + struct.pack(">HH", 1, 1)
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.settimeout(0.25)
-            sock.sendto(pkt, (dns_server, 53))
-            data, _ = sock.recvfrom(1024)
-            sock.close()
-            # Scan answer section for Type A (0x0001), Class IN (0x0001), RDLENGTH 4 (0x0004)
-            for m in re.finditer(rb"\x00\x01\x00\x01[\x00-\xff]{4}\x00\x04([\x00-\xff]{4})", data[12:]):
-                raw_ip = m.group(1)
-                ip_str = ".".join(str(b) for b in raw_ip)
-                if not ip_str.startswith("127.") and not ip_str.startswith("0."):
-                    ips.append(ip_str)
+            try:
+                sock.sendto(pkt, (dns_server, 53))
+                data, _ = sock.recvfrom(2048)
+            finally:
+                sock.close()
+            if len(data) >= 12:
+                qdcount, ancount = struct.unpack(">HH", data[4:8])
+                pos = 12
+                for _ in range(qdcount):
+                    if pos >= len(data):
+                        break
+                    _, pos = _read_dns_name(data, pos)
+                    pos += 4
+                for _ in range(ancount):
+                    if pos >= len(data):
+                        break
+                    _, pos = _read_dns_name(data, pos)
+                    if pos + 10 > len(data):
+                        break
+                    rtype, _rclass, _ttl, rdlen = struct.unpack(">HHIH", data[pos:pos + 10])
+                    pos += 10
+                    if pos + rdlen > len(data):
+                        break
+                    if rtype == 5:  # CNAME
+                        cn, _ = _read_dns_name(data, pos)
+                        if cn:
+                            cnames.append(cn)
+                    elif rtype == 1 and rdlen == 4:  # A
+                        ip_str = ".".join(str(b) for b in data[pos:pos + 4])
+                        if not ip_str.startswith("127.") and not ip_str.startswith("0."):
+                            ips.append(ip_str)
+                    pos += rdlen
         except Exception:
             pass
-        return ips
+        is_cdn = _host_is_shared_cdn(qdomain) or any(_host_is_shared_cdn(cn) for cn in cnames)
+        return ips, is_cdn
 
     # Map each expanded hostname back to its base domain label
     host_to_base: Dict[str, str] = {}
@@ -3167,24 +3344,31 @@ def resolve_domains_to_ips(domains: Set[str], domain_labels: Dict[str, str] = No
             dns_cache = {}
 
     to_query: List[str] = []
-    cached_results: Dict[str, List[str]] = {}
+    cached_results: Dict[str, Tuple[List[str], bool]] = {}
     for host in host_to_base:
         ent = dns_cache.get(host)
-        if isinstance(ent, dict) and (now_ts - float(ent.get("ts", 0) or 0)) < DNS_IP_CACHE_TTL and isinstance(ent.get("ips"), list):
-            cached_results[host] = ent["ips"]
+        if (
+            isinstance(ent, dict)
+            and "cdn" in ent
+            and (now_ts - float(ent.get("ts", 0) or 0)) < DNS_IP_CACHE_TTL
+            and isinstance(ent.get("ips"), list)
+        ):
+            cached_results[host] = (ent["ips"], bool(ent.get("cdn")))
         else:
             to_query.append(host)
 
     cache_dirty = False
     if to_query:
-        def _resolve_one(h: str) -> Tuple[str, List[str]]:
-            ips = query_upstream_a_records(h, "1.1.1.1") or query_upstream_a_records(h, "8.8.8.8")
-            return h, ips
+        def _resolve_one(h: str) -> Tuple[str, List[str], bool]:
+            ips, is_cdn = query_upstream_dns(h, "1.1.1.1")
+            if not ips and not is_cdn:
+                ips, is_cdn = query_upstream_dns(h, "8.8.8.8")
+            return h, ips, is_cdn
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
-            for h, ips in pool.map(_resolve_one, to_query):
-                cached_results[h] = ips
-                dns_cache[h] = {"ips": ips, "ts": int(now_ts)}
+            for h, ips, is_cdn in pool.map(_resolve_one, to_query):
+                cached_results[h] = (ips, is_cdn)
+                dns_cache[h] = {"ips": ips, "cdn": is_cdn, "ts": int(now_ts)}
                 cache_dirty = True
 
     if cache_dirty:
@@ -3205,19 +3389,41 @@ def resolve_domains_to_ips(domains: Set[str], domain_labels: Dict[str, str] = No
         except Exception:
             pass
 
+    cdn_ips_store = state.setdefault("shared_cdn_ips", {}) if isinstance(state, dict) else None
+    cdn_pfxs_store = state.setdefault("shared_cdn_prefixes", {}) if isinstance(state, dict) else None
+    cdn_exp = int(now_ts + 86400)
+
     for host, friendly_lbl in host_to_base.items():
-        upstream_ips = cached_results.get(host, [])
+        upstream_ips, is_cdn = cached_results.get(host, ([], False))
+        is_private_relay = friendly_lbl.startswith("Apple iCloud Private Relay")
+        if not is_private_relay and is_cdn:
+            if cdn_ips_store is not None and cdn_pfxs_store is not None:
+                for ip in upstream_ips:
+                    cdn_ips_store[ip] = cdn_exp
+                    parts = ip.split(".")
+                    if len(parts) == 4:
+                        cdn_pfxs_store[f"{parts[0]}.{parts[1]}.{parts[2]}."] = cdn_exp
+            continue
         for ip in upstream_ips:
+            if not is_private_relay and is_shared_cdn_ip(ip, state):
+                continue
             resolved.add(ip)
             ip_label_map.setdefault(ip, friendly_lbl)
-            # Only expand /24 for ByteDance-owned domains (never shared CDN hostnames like edgesuite.net)
-            if (any(k in host for k in ("tiktok", "byte", "muscdn", "musical.ly", "isnssdk", "ttlivecdn"))
-                    and not any(cdn in host for cdn in ("edgesuite.net", "akamaiedge.net", "fastly.net", "cloudfront.net"))):
-                parts = ip.split(".")
-                if len(parts) == 4:
-                    cidr_24 = f"{parts[0]}.{parts[1]}.{parts[2]}.0/24"
-                    resolved.add(cidr_24)
-                    ip_label_map.setdefault(cidr_24, friendly_lbl)
+
+    if cdn_ips_store is not None:
+        for k_ip in list(cdn_ips_store.keys()):
+            if float(cdn_ips_store.get(k_ip, 0) or 0) <= now_ts:
+                cdn_ips_store.pop(k_ip, None)
+        if len(cdn_ips_store) > 500:
+            for k_old, _ in sorted(cdn_ips_store.items(), key=lambda kv: float(kv[1] or 0))[:-500]:
+                cdn_ips_store.pop(k_old, None)
+    if cdn_pfxs_store is not None:
+        for k_p in list(cdn_pfxs_store.keys()):
+            if float(cdn_pfxs_store.get(k_p, 0) or 0) <= now_ts:
+                cdn_pfxs_store.pop(k_p, None)
+        if len(cdn_pfxs_store) > 200:
+            for k_old, _ in sorted(cdn_pfxs_store.items(), key=lambda kv: float(kv[1] or 0))[:-200]:
+                cdn_pfxs_store.pop(k_old, None)
 
     return resolved, ip_label_map
 
@@ -3491,7 +3697,7 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
     `<kg_app_devs>` (QUIC UDP 443 only), `<kg_managed_devs>`, and `<kg_dns_rdr>` pf tables.
     Also merges dynamically fetched BGP/ASN prefixes from `/var/db/kiddogate_asn_cache.json`.
     """
-    all_tables = ["kiddogate_blocked", "kg_quarantine", "kg_divert_devs", "kg_app_devs", "kg_app_dsts", "kg_managed_devs", "kg_dns_rdr", "kg_local_ips", "kg_ipv6_devs"]
+    all_tables = ["kiddogate_blocked", "kg_quarantine", "kg_divert_devs", "kg_app_devs", "kg_app_dsts", "kg_managed_devs", "kg_dns_rdr", "kg_local_ips", "kg_private_nets", "kg_ipv6_devs"]
     for s_idx in range(1, 13):
         all_tables.extend([f"kg_src_{s_idx}", f"kg_dst_{s_idx}"])
 
@@ -3651,27 +3857,30 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
             for allow_d in prof["custom_allowed_domains"]:
                 svc_domains.discard(allow_d.lower().strip().lstrip("*."))
 
-            # If Block iCloud Private Relay & VPN Bypass is enabled for this profile, also block Private Relay
-            # ingress proxy CIDRs and public DoH resolvers in pf so Safari cannot tunnel DNS/HTTP over Private Relay!
+            # Strictly keep `<kg_dst_N>` limited to dedicated single-tenant app CIDRs/ASNs + DoH + Apple Private Relay
+            # so multi-tenant services (Google Play Store, Gmail, Classroom, TSN, Sportsnet, WhatsApp, Amazon)
+            # are never collateral-blocked. Domain/SNI blocking is enforced accurately by Unbound DNS + Suricata L7.
+            pr_domains_only: Set[str] = set()
+            pr_labels: Dict[str, str] = {}
             if cfg["general"].get("block_private_relay", "1") == "1" and prof.get("block_private_relay", "1") == "1":
                 svc_cidrs.update(PRIVATE_RELAY_CIDRS)
                 for pr_d in PRIVATE_RELAY_DOMAINS:
-                    svc_domains.add(pr_d)
-                    domain_labels[pr_d] = "Apple iCloud Private Relay"
+                    pr_domains_only.add(pr_d)
+                    pr_labels[pr_d] = "Apple iCloud Private Relay"
             if cfg["general"].get("block_doh", "1") == "1":
                 svc_cidrs.update(DOH_RESOLVER_IPS)
 
-            resolved_only, ip_lbl_map = resolve_domains_to_ips(svc_domains, domain_labels)
+            resolved_only, ip_lbl_map = (
+                resolve_domains_to_ips(pr_domains_only, pr_labels, state=state)
+                if pr_domains_only else (set(), {})
+            )
             state.setdefault("ip_to_domain_map", {}).update(ip_lbl_map)
-            # Merge any active Suricata Layer-7 dynamically discovered blocked IPs for this profile (24h TTL),
-            # revalidating each entry against the profile's CURRENT active policy so unblocking an app,
-            # category, or domain takes effect immediately instead of lingering for 24 hours.
+            # Merge active Suricata Layer-7 dynamically discovered bypass IPs (DoH / Apple Private Relay ONLY).
+            # App/category/domain matches are killed per-flow (`pfctl -k`) and dropped by SNI in IPS mode
+            # without pinning shared cloud/CDN/ISP-cache IPs into `<kg_dst_N>`.
             now_s = time.time()
             dyn_prof_map = state.get("suricata_dynamic_blocks", {}).get(uid, {})
             dyn_ips: Set[str] = set()
-            active_svcs_l = {s.lower().strip() for s in prof["blocked_services"] if s.strip()}
-            active_cats_l = {c.lower().strip() for c in prof["blocked_categories"] if c.strip()}
-            active_custom_l = {d.lower().strip().lstrip("*.") for d in prof["custom_blocked_domains"] if d.strip()}
             allow_set_l = {a.lower().strip().lstrip("*.") for a in prof["custom_allowed_domains"] if a.strip()}
             pr_active = (
                 cfg["general"].get("block_private_relay", "1") == "1"
@@ -3679,7 +3888,7 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
             )
             doh_active = cfg["general"].get("block_doh", "1") == "1"
 
-            def _dyn_entry_still_active(meta: Dict) -> bool:
+            def _dyn_entry_still_active(ip_key: str, meta: Dict) -> bool:
                 if float(meta.get("expires", 0)) <= now_s:
                     return False
                 sni_l = str(meta.get("sni") or "").lower().strip()
@@ -3688,32 +3897,14 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
                         if sni_l == al or sni_l.endswith("." + al):
                             return False
                 r_l = str(meta.get("reason") or "").lower().strip()
-                if r_l.startswith("app:"):
-                    app_key = r_l[4:].strip()
-                    return app_key in active_svcs_l
-                if r_l.startswith("custom app:"):
-                    app_key = r_l[11:].strip()
-                    return app_key in active_svcs_l
-                if r_l.startswith("category:"):
-                    cat_raw = r_l[9:].strip()
-                    cat_key = re.split(r"[\s/]+", cat_raw)[0] if cat_raw else ""
-                    return cat_key in active_cats_l
-                if r_l.startswith("smart filter:"):
-                    return bool(active_cats_l)
-                if r_l.startswith("custom block"):
-                    if not active_custom_l:
-                        return False
-                    if sni_l and "." in sni_l:
-                        return any(sni_l == cd or sni_l.endswith("." + cd) for cd in active_custom_l)
-                    return True
                 if "private relay" in r_l:
                     return pr_active
                 if "doh" in r_l:
                     return doh_active
-                return bool(active_svcs_l or active_cats_l or active_custom_l)
+                return False
 
             for d_ip, d_meta in list(dyn_prof_map.items()):
-                if _dyn_entry_still_active(d_meta):
+                if _dyn_entry_still_active(d_ip, d_meta):
                     dyn_ips.add(d_ip)
                 else:
                     dyn_prof_map.pop(d_ip, None)
@@ -3766,6 +3957,10 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
         do_rdr_ips = sorted(all_managed_ips) if cfg["general"].get("redirect_dns", "1") == "1" else []
         _sync_pf_table("kg_dns_rdr", do_rdr_ips)
         _sync_pf_table("kg_local_ips", get_opnsense_local_interface_ips())
+        private_nets = sorted(set(get_opnsense_local_interface_ips()) | {
+            "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"
+        })
+        _sync_pf_table("kg_private_nets", private_nets)
         do_v6_ips = sorted(all_managed_ipv6s) if cfg["general"].get("block_ipv6", "1") == "1" else []
         _sync_pf_table("kg_ipv6_devs", do_v6_ips)
         if do_v6_ips:
@@ -3819,7 +4014,7 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
     # Append Suricata Divert (IPS) LAST inside kiddogate/rules — strictly AFTER every block rule
     # (<kg_dst_N>, QUIC UDP/443, VPN ports, DoT/DoH) so `pass in quick` can never bypass blocks!
     if divert_ips:
-        pf_lines.append('pass in quick inet from <kg_divert_devs> to !<kg_local_ips> divert-to 127.0.0.1 port 8000 keep state label "KG:Suricata:DivertIPS"')
+        pf_lines.append('pass in quick inet from <kg_divert_devs> to !<kg_private_nets> divert-to 127.0.0.1 port 8000 keep state label "KG:Suricata:DivertIPS"')
 
     rules_text = "\n".join(pf_lines) + "\n"
     rules_hash = hashlib.sha256(rules_text.encode("utf-8")).hexdigest()
@@ -4107,7 +4302,16 @@ def sync_suricata_rules(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> b
                 seen_doms.add(d_c)
                 dom_targets.append((d_c, "Custom"))
 
-        for dom, lbl in dom_targets[:120]:
+        # Deduplicate redundant subdomains (dotprefix; content:".parent"; endswith; already matches all subdomains)
+        dedup_targets: List[Tuple[str, str]] = []
+        kept_parents: List[str] = []
+        for dom, lbl in sorted(dom_targets, key=lambda item: (item[0].count("."), len(item[0]), item[0])):
+            if any(dom.endswith("." + p) for p in kept_parents):
+                continue
+            kept_parents.append(dom)
+            dedup_targets.append((dom, lbl))
+
+        for dom, lbl in dedup_targets[:250]:
             msg_s = _safe_msg(f"KiddoGate {p_label} {lbl} ({dom})")
             lines.append(
                 f'{action} tls {ip_grp} any -> any any (msg:"{msg_s}"; tls.sni; dotprefix; content:".{dom}"; nocase; endswith; sid:{sid}; rev:1;)'
@@ -4190,6 +4394,34 @@ def sync_suricata_rules(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> b
     return False
 
 
+_SURICATA_SYSLOG_EVE_BLOCK = """  - eve-log:
+      enabled: yes
+      filetype: syslog
+      identity: suricata
+      facility: local5
+      level: Info
+      types:
+        - alert:
+            tagged-packets: yes
+        - anomaly:
+            enabled: yes
+        - drop:
+            alerts: yes
+            flows: start
+"""
+
+
+def _opnsense_ids_syslog_eve_enabled() -> bool:
+    if not os.path.exists(CONFIG_XML_PATH):
+        return False
+    try:
+        root = ET.parse(CONFIG_XML_PATH).getroot()
+        el = root.find(".//OPNsense/IDS/general/syslog_eve")
+        return el is not None and (el.text or "").strip() == "1"
+    except Exception:
+        return False
+
+
 def sync_suricata_opnsense_conf(cfg: Dict, state: Dict) -> bool:
     """
     On OPNsense, /usr/local/etc/suricata/conf.d/*.yaml files are automatically included by the IDS template.
@@ -4204,19 +4436,22 @@ def sync_suricata_opnsense_conf(cfg: Dict, state: Dict) -> bool:
     needs_restart = False
 
     if enabled and suricata_up:
+        include_syslog_eve = _opnsense_ids_syslog_eve_enabled()
+        target_yaml = SURICATA_L7_YAML_CONTENT + (_SURICATA_SYSLOG_EVE_BLOCK if include_syslog_eve else "")
+        target_compat = SURICATA_L7_YAML_COMPAT + (_SURICATA_SYSLOG_EVE_BLOCK if include_syslog_eve else "")
         needs_write = True
         if yaml_exists:
             try:
                 with open(SURICATA_L7_YAML_PATH, "r", encoding="utf-8") as f:
                     cur_y = f.read()
-                    if cur_y in (SURICATA_L7_YAML_CONTENT, SURICATA_L7_YAML_COMPAT):
+                    if cur_y in (target_yaml, target_compat):
                         needs_write = False
             except Exception:
                 pass
         if needs_write:
             try:
                 validated = False
-                for candidate_yaml in (SURICATA_L7_YAML_CONTENT, SURICATA_L7_YAML_COMPAT):
+                for candidate_yaml in (target_yaml, target_compat):
                     with open(SURICATA_L7_YAML_PATH, "w", encoding="utf-8") as f:
                         f.write(candidate_yaml)
                     os.chmod(SURICATA_L7_YAML_PATH, 0o600)
@@ -4878,18 +5113,34 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                 if matched_reason:
                     prof_uid = pol["uid"]
                     prof_dyn = dyn_blocks.setdefault(prof_uid, {})
-                    already_blocked = dst_ip in prof_dyn and float(prof_dyn[dst_ip].get("expires", 0)) > now_ts
-                    prof_dyn[dst_ip] = {
-                        "expires": now_ts + 86400,
-                        "reason": matched_reason,
-                        "sni": matched_sni,
-                        "layer": layer_label
-                    }
-                    ip_domain_map[dst_ip] = f"Suricata L7 • {matched_reason} ({matched_sni})"
-                    # Immediately add destination IP to this profile's isolated <kg_dst_N> pf table and terminate live state!
-                    if pol["slot"] > 0:
-                        subprocess.run(["/sbin/pfctl", "-t", f"kg_dst_{pol['slot']}", "-T", "add", dst_ip],
-                                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    # Only pin dedicated bypass infrastructure (DoH / Apple Private Relay) into `<kg_dst_N>`.
+                    # App/category/domain matches are enforced via per-flow state kill + Suricata IPS SNI drop
+                    # so multi-tenant Google/Meta/AWS/Akamai/Fastly/ISP-cache IPs never collateral-block other apps.
+                    is_bypass_ip_rule = ("private relay" in matched_reason.lower() or "doh" in matched_reason.lower())
+                    skip_pf_table = not is_bypass_ip_rule
+                    already_blocked = (
+                        (dst_ip in prof_dyn and float(prof_dyn[dst_ip].get("expires", 0)) > now_ts)
+                        if not skip_pf_table
+                        else any(
+                            str(_be.get("profile", "")).strip().lower() == (pol["profile_name"] or "").strip().lower()
+                            and str(_be.get("sni", "")).strip().lower() == (matched_sni or "").strip().lower()
+                            and (int(now_ts) - int(_be.get("ts", 0) or 0)) < 60
+                            for _be in l7_blocks_log[:20]
+                        )
+                    )
+                    if not skip_pf_table:
+                        prof_dyn[dst_ip] = {
+                            "expires": now_ts + 86400,
+                            "reason": matched_reason,
+                            "sni": matched_sni,
+                            "layer": layer_label
+                        }
+                        ip_domain_map[dst_ip] = f"Suricata L7 • {matched_reason} ({matched_sni})"
+                        # Immediately add destination IP to this profile's isolated <kg_dst_N> pf table
+                        if pol["slot"] > 0:
+                            subprocess.run(["/sbin/pfctl", "-t", f"kg_dst_{pol['slot']}", "-T", "add", dst_ip],
+                                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    # Always terminate the live blocked flow state (safe even for shared CDN edge IPs)
                     if cfg["general"].get("kill_states_on_block", "1") == "1":
                         subprocess.run(["/sbin/pfctl", "-k", src_ip, "-k", dst_ip], check=False,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -4934,11 +5185,16 @@ def process_suricata_eve(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> 
                                 "url": f"https://{matched_sni}" if "." in matched_sni and " " not in matched_sni else ""
                             })
                         del l7_blocks_log[100:]
+                        action_note = (
+                            f"added to <kg_dst_{pol['slot']}> & killed state."
+                            if not skip_pf_table
+                            else "killed live flow state."
+                        )
                         append_activity_event(
                             state,
                             pol["profile_name"],
                             f"Suricata L7 Block ({matched_reason})",
-                            f"Detected {layer_label} '{matched_sni}' from {src_ip} -> {dst_ip}:{dst_port}; added to <kg_dst_{pol['slot']}> & killed state.",
+                            f"Detected {layer_label} '{matched_sni}' from {src_ip} -> {dst_ip}:{dst_port}; {action_note}",
                             log_enabled
                         )
                         if is_bypass_or_threat:
@@ -5539,7 +5795,7 @@ def relink_rotated_device(dev_uuid: str, new_mac: str, new_ip: str) -> Dict:
 
 def clear_logs_and_counters() -> Dict:
     """Zero all Parental Control pf table packet/byte counters and clear the plugin activity event log."""
-    all_tables = ["kiddogate_blocked", "kg_quarantine", "kg_divert_devs", "kg_app_devs", "kg_app_dsts", "kg_managed_devs", "kg_dns_rdr", "kg_local_ips", "kg_ipv6_devs"]
+    all_tables = ["kiddogate_blocked", "kg_quarantine", "kg_divert_devs", "kg_app_devs", "kg_app_dsts", "kg_managed_devs", "kg_dns_rdr", "kg_local_ips", "kg_private_nets", "kg_ipv6_devs"]
     for s_idx in range(1, 13):
         all_tables.extend([f"kg_src_{s_idx}", f"kg_dst_{s_idx}"])
     for tbl in all_tables:

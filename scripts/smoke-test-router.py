@@ -134,7 +134,17 @@ def check_opnsense_integration():
     if not divert_idxs:
         ok("kiddogate/rules anchor has no divert-to 8000 (IDS/inactive — ordering OK)")
     elif divert_idxs == [len(anc_lines) - 1]:
-        ok(f"divert-to 8000 is strictly the last rule in kiddogate/rules ({len(anc_lines)} rules)")
+        divert_line = anc_lines[divert_idxs[0]]
+        if "<kg_private_nets>" in divert_line:
+            r_pn = run_cmd(["pfctl", "-t", "kg_private_nets", "-T", "show"], timeout=10)
+            pn_entries = {ln.strip() for ln in r_pn.stdout.splitlines() if ln.strip()}
+            missing_pn = [c for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16") if c not in pn_entries]
+            if not missing_pn:
+                ok(f"divert-to 8000 is last in kiddogate/rules and excludes <kg_private_nets> ({len(anc_lines)} rules)")
+            else:
+                fail(f"kg_private_nets missing RFC1918 entries: {missing_pn}")
+        else:
+            fail(f"divert-to 8000 does not reference <kg_private_nets>: {divert_line}")
     else:
         fail(f"divert-to 8000 is NOT last in kiddogate/rules (idx={divert_idxs}, total={len(anc_lines)})")
 
@@ -417,6 +427,80 @@ def check_isolated_regressions(kiddogated_mod, portal_mod):
             ok("trust_device_mac() flock preserves all 6 concurrent MAC additions")
         else:
             fail(f"trust_device_mac() concurrency failed: errs={errs} missing={missing}")
+
+        # 5e. Every active <kg_dst_N> must have 0 collisions with shared Google/TSN/Sportsnet services
+        import ipaddress as _ipaddr
+        critical_hosts = (
+            "play.google.com", "play-fe.googleapis.com", "dl.google.com", "android.clients.google.com",
+            "classroom.google.com", "mail.google.com",
+            "www.tsn.ca", "tsn.ca", "www.sportsnet.ca", "watch.sportsnet.ca",
+        )
+        host_ips = {}
+        for host in critical_hosts:
+            try:
+                host_ips[host] = sorted({ai[4][0] for ai in socket.getaddrinfo(host, 443, socket.AF_INET)})
+            except Exception:
+                host_ips[host] = []
+
+        collisions = []
+        dst1_entries = set()
+        for slot in range(1, 6):
+            raw_tbl = run_cmd(["pfctl", "-t", f"kg_dst_{slot}", "-T", "show"], timeout=10).stdout.splitlines()
+            nets = []
+            for entry in raw_tbl:
+                e = entry.strip()
+                if not e:
+                    continue
+                if slot == 1:
+                    dst1_entries.add(e)
+                try:
+                    nets.append(_ipaddr.ip_network(e, strict=False))
+                except Exception:
+                    pass
+            if not nets:
+                continue
+            for host, ips in host_ips.items():
+                for ip in ips:
+                    a = _ipaddr.ip_address(ip)
+                    hits = [str(n) for n in nets if a in n]
+                    if hits:
+                        collisions.append((f"kg_dst_{slot}", host, ip, hits))
+        if not collisions:
+            ok("Active <kg_dst_1..5> have 0 collisions with Play Store, Classroom, Gmail, TSN & Sportsnet")
+        else:
+            fail(f"Active <kg_dst_N> collides with critical services: {collisions[:5]}")
+
+        # 5f. Live suricata_dynamic_blocks must contain ONLY DoH / Apple Private Relay entries
+        # and <kg_dst_1> must retain ByteDance dedicated CIDRs
+        live_st = json.load(open(STATE_PATH, "r", encoding="utf-8"))
+        non_bypass = []
+        for p_uid, d_map in (live_st.get("suricata_dynamic_blocks") or {}).items():
+            if not isinstance(d_map, dict):
+                continue
+            for d_ip, meta in d_map.items():
+                r_l = str((meta or {}).get("reason") or "").lower()
+                if "doh" not in r_l and "private relay" not in r_l:
+                    non_bypass.append((p_uid[:8], d_ip, r_l))
+        bd_cidrs = ("130.44.212.0/22", "139.177.224.0/19", "147.160.176.0/20", "161.117.0.0/16", "192.64.14.0/23")
+        missing_bd = [c for c in bd_cidrs if c not in dst1_entries]
+        if not non_bypass and not missing_bd:
+            ok("suricata_dynamic_blocks holds only DoH/Private Relay & <kg_dst_1> keeps 5/5 ByteDance CIDRs")
+        else:
+            fail(f"State/CIDR check failed: non_bypass={non_bypass[:5]} missing_bd={missing_bd}")
+
+        # 5g. ASN cache must retain full ByteDance AS396986 prefixes and prune stale non-SERVICE_ASNS keys
+        asn_cache_path = kiddogated_mod.ASN_CACHE_PATH
+        if os.path.exists(asn_cache_path):
+            asn_data = json.load(open(asn_cache_path, "r", encoding="utf-8"))
+            asn_pfxs = asn_data.get("prefixes") if isinstance(asn_data, dict) else {}
+            tiktok_pfxs = asn_pfxs.get("tiktok", []) if isinstance(asn_pfxs, dict) else []
+            stale_keys = [k for k in ("facebook", "instagram") if isinstance(asn_pfxs, dict) and k in asn_pfxs]
+            if isinstance(tiktok_pfxs, list) and "71.18.94.0/24" in tiktok_pfxs and len(tiktok_pfxs) >= 100 and not stale_keys:
+                ok(f"ASN cache intact (tiktok={len(tiktok_pfxs)} prefixes incl. 71.18.94.0/24, 0 stale keys)")
+            else:
+                fail(f"ASN cache check failed: tiktok_count={len(tiktok_pfxs) if isinstance(tiktok_pfxs, list) else -1} has_71_18_94={'71.18.94.0/24' in tiktok_pfxs if isinstance(tiktok_pfxs, list) else False} stale_keys={stale_keys}")
+        else:
+            fail(f"ASN cache missing at {asn_cache_path}")
     except Exception as exc:
         fail(f"Isolated regression test error: {exc}")
     finally:

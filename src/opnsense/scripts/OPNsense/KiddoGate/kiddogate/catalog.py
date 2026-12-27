@@ -95,7 +95,11 @@ BUILTIN_SERVICES: Dict[str, Dict[str, List[str]]] = {
             "capcut.com", "lemon8-app.com",
             "tiktokcdn-us.com.edgesuite.net", "tiktokv.com.edgesuite.net",
             "tiktokv.us.edgesuite.net", "tiktokw.us.edgesuite.net",
-            "ttcdn-us.com", "ttcdn-tos.kkimg.com", "tik-tokapi.com"
+            "ttcdn-us.com", "ttcdn-tos.kkimg.com", "tik-tokapi.com",
+            "byteeffecttos-g.com", "hypstarcdn.com", "snssdk.com",
+            "byteintlapi.com", "tiktokrow-cdn.com", "ttdns2.com",
+            "tiktokw.com", "tiktokglobalshop.com", "tiktokglobalshopv.com", "bytedapm.com",
+            "bytegoofy.com", "byteimg.com"
         ],
         # Strictly dedicated ByteDance / TikTok prefixes only (no shared Akamai/Fastly/ISP ranges)
         "cidrs": [

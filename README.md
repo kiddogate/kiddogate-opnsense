@@ -55,7 +55,7 @@
 - **Multi-Layer Enforcement (DNS + `pf` + Suricata L7 IDS/IPS)**
   - Isolated per-profile **Unbound DNS Views** (`kg_view_1..12`), SafeSearch, YouTube Restricted Mode, and community blocklist feeds.
   - Isolated per-profile `pf` tables (`kg_src_1..12` → `kg_dst_1..12`) with BGP ASN prefix caching, QUIC/DoH/DoT/IPv6/iCloud Private Relay bypass blocking, and instant state termination.
-  - **Suricata Layer-7 Engine**: Inspects TLS/QUIC SNI, **JA3/JA4** fingerprints, native WireGuard/OpenVPN/BitTorrent `flow.app_proto`, per-app `MB`/`GB` bandwidth, and **Behavioral Flow Logging** (Gaming/Video started, High Upload, LAN Scan). Supports both **IDS (Passive + `pf`)** and **zero-config, fail-open Divert (IPS)** (`kiddogate_divert/rules` on port `8000`) while always keeping DNS + `pf` active as fallback.
+  - **Suricata Layer-7 Engine**: Inspects TLS/QUIC SNI, **JA3/JA4** fingerprints, native WireGuard/OpenVPN/BitTorrent `flow.app_proto`, per-app `MB`/`GB` bandwidth, and **Behavioral Flow Logging** (Gaming/Video started, High Upload, LAN Scan). DNS + dedicated BGP ASNs + `pf` handle standard websites/apps standalone, while **Divert (IPS)** (`kiddogate/rules` on port `8000`, excluding `<kg_private_nets>`) is recommended to block DNS-bypassing shared-CDN apps like TikTok by exact TLS SNI with zero collateral damage. Supports both **IDS (Passive + `pf`)** and fail-open **Divert (IPS)**.
 - **Smart Zero-MITM Domain Classifier** — Automatically detects and blocks/flags brand-new unlisted web proxies, unblocked-game mirrors, explicit sites, gambling, and AI companions with 1-tap **Block / Allow** review in Activity — zero CA certs, zero broken apps.
 - **Randomized-MAC Tracking & 4-Mode Quarantine** — Multi-signal MAC rotation matching (DHCP, mDNS, SSDP, DHCP Option 55, TLS JA3/JA4) plus opt-in **New & Rotated Device Quarantine** (*Block Internet with Router Anti-Lockout*, *Safe Guest Filter*, *Alert Only*, or *Apply Child Profile*) with automatic baseline trust of existing home devices.
 - **Kids Request Portal & Child Access Requests** — Local LAN status & request page (`http://ask.kiddogate.lan:8088` or optional HTTPS `:8448`) where kids can tap **+15m**, **+30m**, **Ask to Resume**, or request an app unlock — sending instant push alerts to parent phones.
@@ -71,7 +71,7 @@ Local Parent WebApp (/kiddogate/)  ──┼──► OPNsense Config (/conf/con
 Block Page Portal (:8088 LAN)      ──┘              │
                                                     ▼
                                      kiddogated.py + kiddogate/{catalog,portal}.py
-                                       ├──► pf anchors (kiddogate/rules, kiddogate_divert/rules) & tables (kg_*)
+                                       ├──► pf anchor (kiddogate/rules, incl. fail-open Divert IPS) & tables (kg_*)
                                        ├──► Unbound DNS Views (/var/unbound/etc/kiddogate_dns.conf)
                                        └──► Optional Suricata L7 (/var/log/suricata/kiddogate-eve.json & kiddogate.rules)
 ```
@@ -126,6 +126,7 @@ sh ./scripts/run-diagnostics.sh
 - **Zero Shell Interpolation:** All backend `configd` actions use parameterized `configdpRun` arrays, `ipaddress` validation, `pfctl -f -` stdin loading, TLS 1.2+ minimum versions, and strict `Content-Security-Policy` headers.
 - **Kids Request Portal (`:8088` HTTP / Optional `:8448` HTTPS):** Defaults to LAN HTTP `:8088` so native OS captive-portal sheets load without untrusted self-signed certificate errors; exposes **zero** router credentials, tokens, or admin actions (child requests always require parent approval). Optional HTTPS `:8448` can be enabled in settings.
 - **Optional End-to-End Encrypted Remote Relay (OFF by Default):** Uses per-phone Ed25519 signing + X25519 ECDH key exchange, HKDF-SHA256 + ChaCha20-Poly1305 AEAD encryption, 90-second single-use pairing nonces, a strict allowlist of parental-control actions (`ALLOWED_REMOTE_ACTIONS` — never exposes router SSH, WAN rules, or OPNsense admin endpoints), and instant per-phone revocation. The relay operator sees only encrypted ciphertext.
+- **OPNsense Plugin Compatibility:** Suricata Divert (IPS) uses kernel `pf divert-to` (never `netmap`), so it coexists safely with Zenarmor on the same interface, Traffic Shaper, existing Suricata rulesets/syslog EVE, and inter-VLAN isolation (`<kg_private_nets>` is excluded from diversion). See [docs.html#suricata](https://kiddogate.com/docs.html#suricata) for full setup steps and Multi-WAN/PBR & CrowdSec notes.
 - **Network-Level Limitations (Transparent Scope):** Because KiddoGate operates strictly at the router without installing device agents or MITM root CAs, it cannot control traffic that bypasses your home router (such as cellular 5G/LTE data) or newly invented/unlisted VPN endpoints, and randomized-MAC correlation is heuristic (disabling Private Wi-Fi Address on your home SSID is recommended for best accuracy — see [docs.html#kids-devices](https://kiddogate.com/docs.html#kids-devices)).
 
 ---

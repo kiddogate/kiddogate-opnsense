@@ -51,13 +51,13 @@
         <id>kiddogate.general.suricata_l7_enabled</id>
         <label>Suricata Layer-7 NGFW Integration (SNI, JA3/JA4, Flow &amp; Protocol Engine)</label>
         <type>checkbox</type>
-        <help>When OPNsense Intrusion Detection (Suricata) is enabled, inspects TLS/QUIC SNI, JA3/JA4 fingerprints, flow byte counters, and native WireGuard/OpenVPN/BitTorrent/Tor protocols from child devices. Gracefully falls back to DNS + pf if Suricata is not enabled.</help>
+        <help>When OPNsense Intrusion Detection (Suricata) is enabled, inspects TLS/QUIC SNI, HTTP Host, JA3/JA4 fingerprints, flow byte counters, and native WireGuard/OpenVPN/BitTorrent/Tor protocols from child devices. Without Suricata, Unbound DNS and dedicated single-tenant app ASN/CIDR firewall tables remain active, while mobile apps with cached or hardcoded shared-CDN IPs require Suricata IPS for complete enforcement.</help>
     </field>
     <field>
         <id>kiddogate.general.suricata_mode</id>
         <label>Suricata Enforcement Mode</label>
         <type>dropdown</type>
-        <help>IDS Mode passively tails kiddogate-eve.json and adds matched destinations to per-profile pf tables (zero IPS/netmap requirement). IPS Mode additionally generates inline drop rules in /usr/local/etc/suricata/rules/kiddogate.rules to drop blocked apps on packet #1 by exact SNI with zero CDN collateral damage, while keeping DNS + pf active as fallback.</help>
+        <help>IPS Mode (Recommended) generates inline drop rules in /usr/local/etc/suricata/rules/kiddogate.rules to drop blocked apps on packet #1 by exact TLS SNI / HTTP Host — blocking DNS-bypassing apps on shared CDNs (such as TikTok on Akamai/Fastly) with zero collateral damage to Google Play Store, TSN, Sportsnet, or Classroom. IDS Mode passively tails kiddogate-eve.json, terminates live blocked flows (pfctl -k) without pinning shared CDN IPs into firewall tables, and blocks DoH / Apple Private Relay bypass IPs.</help>
     </field>
     <field>
         <id>kiddogate.general.behavioral_alerts</id>
