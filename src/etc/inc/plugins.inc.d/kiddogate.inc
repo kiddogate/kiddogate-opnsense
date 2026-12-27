@@ -53,7 +53,8 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
         [
             'protocol' => 'tcp/udp',
             'from' => '<kg_dns_rdr>',
-            'to' => '!<kg_local_ips>',
+            'to' => '<kg_local_ips>',
+            'to_not' => true,
             'to_port' => '53',
             'target' => '127.0.0.1',
             'localport' => '53',
@@ -240,7 +241,8 @@ function kiddogate_firewall(\OPNsense\Firewall\Plugin $fw)
             'log' => true,
             'ipprotocol' => 'inet6',
             'from' => '<kg_ipv6_devs>',
-            'to' => '!fe80::/10',
+            'to' => 'fe80::/10',
+            'to_not' => true,
             'descr' => 'Parental Control: Block Internet IPv6 Bypass for Managed Child Devices',
             '#ref' => 'ui/kiddogate/index'
         ]

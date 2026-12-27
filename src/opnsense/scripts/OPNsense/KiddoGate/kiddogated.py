@@ -4210,22 +4210,29 @@ def _ensure_kiddogate_rule_included(enable: bool) -> bool:
             content = f.read()
         lines = content.splitlines()
         has_entry = any(line.strip() == "- kiddogate.rules" for line in lines)
+        has_rule_files_header = any(line.strip().startswith("rule-files:") for line in lines)
         if enable and not has_entry:
-            # Match OPNsense's exact list indentation (typically 1 space: " - OPNsense.rules")
-            indent = " - "
-            for ln in lines:
-                m_ind = re.match(r"^(\s*-\s+)", ln)
-                if m_ind:
-                    indent = m_ind.group(1)
-                    break
-            new_content = content.rstrip() + f"\n{indent}kiddogate.rules\n"
+            if not has_rule_files_header:
+                # Fresh OPNsense installs create an empty 1-byte installed_rules.yaml with no YAML header
+                new_content = "%YAML 1.1\n---\nrule-files:\n - kiddogate.rules\n"
+            else:
+                # Match OPNsense's exact list indentation (typically 1 space: " - OPNsense.rules")
+                indent = " - "
+                for ln in lines:
+                    m_ind = re.match(r"^(\s*-\s+)", ln)
+                    if m_ind:
+                        indent = m_ind.group(1)
+                        break
+                new_content = content.rstrip() + f"\n{indent}kiddogate.rules\n"
             with open(SURICATA_INSTALLED_RULES_YAML, "w", encoding="utf-8") as f:
                 f.write(new_content)
             return True
         if not enable and has_entry:
             filtered = [ln for ln in lines if ln.strip() != "- kiddogate.rules"]
+            has_remaining_rules = any(re.match(r"^\s*-\s+", ln) for ln in filtered)
+            new_content = ("\n".join(filtered) + "\n") if has_remaining_rules else "\n"
             with open(SURICATA_INSTALLED_RULES_YAML, "w", encoding="utf-8") as f:
-                f.write("\n".join(filtered) + "\n")
+                f.write(new_content)
             return True
     except Exception:
         pass
@@ -4403,11 +4410,6 @@ _SURICATA_SYSLOG_EVE_BLOCK = """  - eve-log:
       types:
         - alert:
             tagged-packets: yes
-        - anomaly:
-            enabled: yes
-        - drop:
-            alerts: yes
-            flows: start
 """
 
 

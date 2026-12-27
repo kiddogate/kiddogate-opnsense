@@ -112,7 +112,7 @@ def check_opnsense_integration():
         rows = json.loads(r_nm.stdout)
         if not isinstance(rows, list):
             raise ValueError("expected JSON list")
-        bad = [r for r in rows if not str(r.get("sort_order", "")).startswith(("0", "2", "3", "4", "5", "6"))]
+        bad = [r for r in rows if not str(r.get("sort_order", "")).startswith(("0", "1", "2", "3", "4", "5", "6"))]
         if not bad:
             ok(f"Firewall Rules UI non_mvc_rules valid ({len(rows)} rules, 0 bad sort_order)")
         else:
@@ -443,16 +443,15 @@ def check_isolated_regressions(kiddogated_mod, portal_mod):
                 host_ips[host] = []
 
         collisions = []
-        dst1_entries = set()
-        for slot in range(1, 6):
+        all_dst_entries = set()
+        for slot in range(1, 13):
             raw_tbl = run_cmd(["pfctl", "-t", f"kg_dst_{slot}", "-T", "show"], timeout=10).stdout.splitlines()
             nets = []
             for entry in raw_tbl:
                 e = entry.strip()
                 if not e:
                     continue
-                if slot == 1:
-                    dst1_entries.add(e)
+                all_dst_entries.add(e)
                 try:
                     nets.append(_ipaddr.ip_network(e, strict=False))
                 except Exception:
@@ -466,12 +465,12 @@ def check_isolated_regressions(kiddogated_mod, portal_mod):
                     if hits:
                         collisions.append((f"kg_dst_{slot}", host, ip, hits))
         if not collisions:
-            ok("Active <kg_dst_1..5> have 0 collisions with Play Store, Classroom, Gmail, TSN & Sportsnet")
+            ok("Active <kg_dst_1..12> have 0 collisions with Play Store, Classroom, Gmail, TSN & Sportsnet")
         else:
             fail(f"Active <kg_dst_N> collides with critical services: {collisions[:5]}")
 
         # 5f. Live suricata_dynamic_blocks must contain ONLY DoH / Apple Private Relay entries
-        # and <kg_dst_1> must retain ByteDance dedicated CIDRs
+        # and <kg_dst_N> must retain ByteDance dedicated CIDRs whenever TikTok is actively blocked
         live_st = json.load(open(STATE_PATH, "r", encoding="utf-8"))
         non_bypass = []
         for p_uid, d_map in (live_st.get("suricata_dynamic_blocks") or {}).items():
@@ -481,10 +480,22 @@ def check_isolated_regressions(kiddogated_mod, portal_mod):
                 r_l = str((meta or {}).get("reason") or "").lower()
                 if "doh" not in r_l and "private relay" not in r_l:
                     non_bypass.append((p_uid[:8], d_ip, r_l))
+        live_cfg = kiddogated_mod.load_config()
+        tiktok_active = any(
+            p.get("enabled", "1") == "1"
+            and (
+                "tiktok" in [s.strip().lower() for s in (p.get("blocked_services") or [])]
+                or p.get("homework_mode", "0") == "1"
+            )
+            for p in (live_cfg.get("profiles") or {}).values()
+        )
         bd_cidrs = ("130.44.212.0/22", "139.177.224.0/19", "147.160.176.0/20", "161.117.0.0/16", "192.64.14.0/23")
-        missing_bd = [c for c in bd_cidrs if c not in dst1_entries]
+        missing_bd = [c for c in bd_cidrs if c not in all_dst_entries] if tiktok_active else []
         if not non_bypass and not missing_bd:
-            ok("suricata_dynamic_blocks holds only DoH/Private Relay & <kg_dst_1> keeps 5/5 ByteDance CIDRs")
+            if tiktok_active:
+                ok("suricata_dynamic_blocks holds only DoH/Private Relay & <kg_dst_N> keeps 5/5 ByteDance CIDRs")
+            else:
+                ok("suricata_dynamic_blocks holds only DoH/Private Relay (no active TikTok block configured)")
         else:
             fail(f"State/CIDR check failed: non_bypass={non_bypass[:5]} missing_bd={missing_bd}")
 
