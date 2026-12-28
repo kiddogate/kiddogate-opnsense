@@ -735,6 +735,45 @@ def register_fast_bootstrap_hook(fn) -> None:
     _FAST_BOOTSTRAP_HOOK = fn
 
 
+def _envelope_fingerprint(envelope: Dict[str, Any]) -> str:
+    raw = (
+        f"{envelope.get('req_id') or ''}:{envelope.get('ts') or ''}:"
+        f"{envelope.get('nonce') or ''}:{envelope.get('ciphertext') or ''}:"
+        f"{envelope.get('sig') or ''}"
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _normalize_replay_entries(loaded: Any, now: float) -> Dict[str, Dict[str, Any]]:
+    entries: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(loaded, dict):
+        return entries
+    for k, v in loaded.items():
+        ks = str(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            ts = float(v)
+            if now - ts <= 120:
+                entries[ks] = {"ts": ts, "fp": "", "status": "done"}
+        elif isinstance(v, dict):
+            raw_ts = v.get("ts")
+            if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool):
+                ts = float(raw_ts)
+                if now - ts <= 120:
+                    rec: Dict[str, Any] = {
+                        "ts": ts,
+                        "fp": str(v.get("fp") or ""),
+                        "status": str(v.get("status") or "done"),
+                    }
+                    if isinstance(v.get("resp"), dict):
+                        rec["resp"] = v["resp"]
+                    entries[ks] = rec
+    return entries
+
+
+_MAX_CACHED_RPC_RESPONSES = 64
+_MAX_CACHED_RPC_RESP_BYTES = 16384
+
+
 class RelayDispatcher:
     """Verifies, decrypts, executes allowlisted KiddoGate actions, and re-encrypts responses."""
 
@@ -753,19 +792,18 @@ class RelayDispatcher:
         self.action_executor = action_executor or execute_local_api_action
         loaded_replay = _read_json(self.replay_path, {})
         now_init = time.time()
-        valid_pairs = [
-            (str(k), float(v))
-            for k, v in (loaded_replay.items() if isinstance(loaded_replay, dict) else [])
-            if isinstance(v, (int, float)) and now_init - float(v) <= 120
-        ]
+        norm = _normalize_replay_entries(loaded_replay, now_init)
+        valid_pairs = [(k, float(v["ts"])) for k, v in norm.items()]
         # Bound startup load to newest 2,000 entries
         valid_pairs.sort(key=lambda kv: kv[1], reverse=True)
         self._seen_req_ids: Dict[str, float] = dict(valid_pairs[:2000])
         self.last_error: str = ""
 
-    def _check_and_record_replay(self, phone_id: str, req_id: str) -> bool:
+    def _claim_or_get_cached(
+        self, phone_id: str, req_id: str, env_fp: str
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
         if not req_id or len(req_id) > 64:
-            return False
+            return ("reject", None)
         key = f"{phone_id}:{req_id}"
         lock_path = self.replay_path + ".lock"
         with _REPLAY_THREAD_LOCK:
@@ -776,25 +814,29 @@ class RelayDispatcher:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX)
                 loaded = _read_json(self.replay_path, {})
                 now = time.time()
-                seen: Dict[str, float] = {
-                    str(k): float(v)
-                    for k, v in (loaded.items() if isinstance(loaded, dict) else [])
-                    if isinstance(v, (int, float)) and now - float(v) <= 120
-                }
+                seen = _normalize_replay_entries(loaded, now)
                 if key in seen:
-                    self._seen_req_ids = seen
-                    return False
+                    self._seen_req_ids = {k: float(v["ts"]) for k, v in seen.items()}
+                    existing = seen[key]
+                    if (
+                        env_fp
+                        and existing.get("fp") == env_fp
+                        and existing.get("status") == "done"
+                        and isinstance(existing.get("resp"), dict)
+                    ):
+                        return ("cached", existing["resp"])
+                    return ("reject", None)
                 if len(seen) >= 2000:
-                    self._seen_req_ids = seen
+                    self._seen_req_ids = {k: float(v["ts"]) for k, v in seen.items()}
                     _log("Replay cache saturated (2000 unexpired entries); failing closed")
-                    return False
-                seen[key] = now
+                    return ("reject", None)
+                seen[key] = {"ts": now, "fp": env_fp, "status": "in_flight"}
                 _atomic_write_json(self.replay_path, seen, mode=0o600)
-                self._seen_req_ids = seen
-                return True
+                self._seen_req_ids = {k: float(v["ts"]) for k, v in seen.items()}
+                return ("execute", None)
             except Exception as e:
                 _log(f"Replay cache persistence failed (failing closed): {e}")
-                return False
+                return ("reject", None)
             finally:
                 if lock_fd is not None:
                     try:
@@ -805,6 +847,60 @@ class RelayDispatcher:
                         os.close(lock_fd)
                     except Exception:
                         pass
+
+    def _store_cached_response(
+        self, phone_id: str, req_id: str, env_fp: str, resp_env: Dict[str, Any]
+    ) -> None:
+        key = f"{phone_id}:{req_id}"
+        lock_path = self.replay_path + ".lock"
+        try:
+            resp_size = len(json.dumps(resp_env, separators=(",", ":")))
+        except Exception:
+            resp_size = _MAX_CACHED_RPC_RESP_BYTES + 1
+        with _REPLAY_THREAD_LOCK:
+            lock_fd = None
+            try:
+                os.makedirs(os.path.dirname(lock_path) or "/var/db", exist_ok=True)
+                lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                loaded = _read_json(self.replay_path, {})
+                now = time.time()
+                seen = _normalize_replay_entries(loaded, now)
+                entry = seen.get(key) or {"ts": now, "fp": env_fp}
+                entry["fp"] = env_fp
+                entry["status"] = "done"
+                if resp_size <= _MAX_CACHED_RPC_RESP_BYTES:
+                    entry["resp"] = resp_env
+                else:
+                    entry.pop("resp", None)
+                seen[key] = entry
+                with_resp = [
+                    (k, float(v["ts"]))
+                    for k, v in seen.items()
+                    if isinstance(v.get("resp"), dict)
+                ]
+                if len(with_resp) > _MAX_CACHED_RPC_RESPONSES:
+                    with_resp.sort(key=lambda kv: kv[1], reverse=True)
+                    for old_k, _ in with_resp[_MAX_CACHED_RPC_RESPONSES:]:
+                        seen[old_k].pop("resp", None)
+                _atomic_write_json(self.replay_path, seen, mode=0o600)
+                self._seen_req_ids = {k: float(v["ts"]) for k, v in seen.items()}
+            except Exception as e:
+                _log(f"Failed caching RPC response for req_id={req_id}: {e}")
+            finally:
+                if lock_fd is not None:
+                    try:
+                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    except Exception:
+                        pass
+                    try:
+                        os.close(lock_fd)
+                    except Exception:
+                        pass
+
+    def _check_and_record_replay(self, phone_id: str, req_id: str) -> bool:
+        outcome, _ = self._claim_or_get_cached(phone_id, req_id, "")
+        return outcome == "execute"
 
     def handle_rpc_envelope(self, envelope: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         self.last_error = ""
@@ -838,7 +934,11 @@ class RelayDispatcher:
             self.last_error = "request_rejected"
             return None
 
-        if not self._check_and_record_replay(phone_id, req_id):
+        env_fp = _envelope_fingerprint(envelope)
+        outcome, cached_resp = self._claim_or_get_cached(phone_id, req_id, env_fp)
+        if outcome == "cached" and cached_resp is not None:
+            return cached_resp
+        if outcome != "execute":
             _log(f"Rejected replayed req_id={req_id}")
             self.last_error = "request_rejected"
             return None
@@ -882,7 +982,7 @@ class RelayDispatcher:
         else:
             resp_payload = self.action_executor(action, params)
 
-        return encrypt_envelope(
+        resp_env = encrypt_envelope(
             kind="res",
             router_id=ident["router_id"],
             phone_id=phone_id,
@@ -892,6 +992,8 @@ class RelayDispatcher:
             peer_box_pub_b64=phone["box_pub_b64"],
             my_sign_priv_b64=ident["sign_priv_b64"],
         )
+        self._store_cached_response(phone_id, req_id, env_fp, resp_env)
+        return resp_env
 
     def _save_push_token(self, phone_id: str, params: Dict[str, Any]) -> Dict[str, Any]:
         phones = _read_json(self.phones_path, {})

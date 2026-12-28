@@ -15,6 +15,7 @@ Enforces all four layers of parental controls natively on OPNsense:
 import argparse
 import base64
 import concurrent.futures
+import copy
 import datetime
 import fcntl
 import glob
@@ -355,15 +356,25 @@ def load_state() -> Dict:
         with open(STATE_FILE_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
+            log_info("Self-healed non-dict kiddogate_state.json root and persisted default state")
+            _write_state_locked(default_state)
             return default_state
+        healed = False
         # Repair any top-level keys whose JSON type was corrupted (e.g., `{}` turned into `[]`)
         for k, v in default_state.items():
+            has_key = k in data
             cur = data.get(k)
             if isinstance(v, int) and not isinstance(v, bool):
-                if not isinstance(cur, (int, float)) or isinstance(cur, bool):
+                if has_key and (not isinstance(cur, (int, float)) or isinstance(cur, bool)):
                     data[k] = v
-            elif k not in data or not isinstance(cur, type(v)):
+                    healed = True
+                elif not has_key:
+                    data[k] = v
+            elif not has_key:
                 data[k] = v
+            elif not isinstance(cur, type(v)):
+                data[k] = v
+                healed = True
         _dict_state_keys = (
             "unknown_mac_first_seen", "managed_device_last_online", "quarantine_notified_macs",
             "active_schedule_state", "temp_app_unlocks", "push_quota_notified", "last_paused_flag",
@@ -377,9 +388,11 @@ def load_state() -> Dict:
         for dk in _dict_state_keys:
             if dk in data and not isinstance(data[dk], dict):
                 data[dk] = {}
+                healed = True
         for lk in ("suricata_l7_blocks", "suspicious_domains"):
             if lk in data and not isinstance(data[lk], list):
                 data[lk] = []
+                healed = True
         # Repair nested 2-level maps whose inner `{}` may have been serialized as `[]`
         _nested_dict_keys = (
             "hourly_usage_seconds", "app_active_seconds", "suricata_app_last_seen",
@@ -393,6 +406,7 @@ def load_state() -> Dict:
                 for sub_k, sub_v in list(outer.items()):
                     if not isinstance(sub_v, dict):
                         outer[sub_k] = {}
+                        healed = True
         if data.get("date") != today:
             # Archive yesterday's screen-time minutes into 7-day history before midnight rollover
             prev_date = data.get("date")
@@ -423,8 +437,13 @@ def load_state() -> Dict:
             data["app_quota_usage_seconds"] = {}
             data["app_last_seen"] = {}
             data["bonus_minutes"] = {}
+        if healed:
+            _write_state_locked(data)
+            log_info("Self-healed corrupted kiddogate_state.json fields and persisted clean state to disk")
         return data
-    except Exception:
+    except Exception as exc:
+        log_info(f"Self-healed unreadable kiddogate_state.json ({exc}); persisting default state")
+        _write_state_locked(default_state)
         return default_state
 
 
@@ -748,11 +767,10 @@ def state_transaction():
                     _STATE_LOCK_FD = None
 
 
-def save_state(state: Dict) -> None:
-    global _STATE_LOCK_DEPTH
+def _write_state_locked(state: Dict) -> None:
     try:
         with _STATE_RLOCK:
-            if _STATE_LOCK_DEPTH > 0:
+            if _STATE_LOCK_DEPTH > 0 or _STATE_LOCK_FD is not None:
                 _write_state_atomic(state)
                 return
             lock_path = STATE_FILE_PATH + ".lock"
@@ -772,6 +790,10 @@ def save_state(state: Dict) -> None:
                     pass
     except Exception as exc:
         log_info(f"Failed saving state file: {exc}")
+
+
+def save_state(state: Dict) -> None:
+    _write_state_locked(state)
 
 
 def get_arp_mac_to_ip() -> Dict[str, str]:
@@ -5381,6 +5403,90 @@ def check_high_priority_dns_block_pushes(cfg: Dict, evaluated: Dict[str, Dict], 
 SYNC_PENDING_PATH = "/var/run/kiddogate_sync_pending"
 
 
+def _merge_sync_state_into_disk(initial_state: Dict, updated_state: Dict, disk_st: Dict) -> bool:
+    """
+    Merge only keys mutated by run_sync_cycle() into disk_st without calling disk_st.clear().
+    Preserves concurrent external writes (CLI/PHP/portal) and detects hash invalidations.
+    Returns True if a follow-up sync pass is needed (e.g. concurrent dns_hash/pf_rules_hash clear).
+    """
+    needs_resync = False
+    special_keys = {
+        "state_reset_epoch",
+        "bonus_minutes",
+        "temp_bypass_until",
+        "temp_app_unlocks",
+        "activity_events",
+        "dns_hash",
+        "pf_rules_hash",
+    }
+
+    for k, new_val in updated_state.items():
+        if k in special_keys:
+            continue
+        if k not in initial_state or new_val != initial_state.get(k):
+            disk_st[k] = new_val
+
+    for k in list(initial_state.keys()):
+        if k in special_keys:
+            continue
+        if k not in updated_state and disk_st.get(k) == initial_state.get(k):
+            disk_st.pop(k, None)
+
+    for k_merge in ("bonus_minutes", "temp_bypass_until"):
+        sync_m = updated_state.get(k_merge)
+        init_m = initial_state.get(k_merge)
+        if sync_m != init_m and isinstance(sync_m, dict):
+            disk_m = disk_st.get(k_merge)
+            merged_m = dict(disk_m) if isinstance(disk_m, dict) else {}
+            for mk, mv in sync_m.items():
+                if mk not in merged_m or float(mv or 0) > float(merged_m.get(mk) or 0):
+                    merged_m[mk] = mv
+            disk_st[k_merge] = merged_m
+
+    sync_u = updated_state.get("temp_app_unlocks")
+    if sync_u != initial_state.get("temp_app_unlocks") and isinstance(sync_u, dict):
+        disk_u = disk_st.get("temp_app_unlocks")
+        merged_u: Dict = {}
+        if isinstance(disk_u, dict):
+            for p_k, app_m in disk_u.items():
+                if isinstance(app_m, dict):
+                    merged_u[p_k] = dict(app_m)
+        for p_k, app_m in sync_u.items():
+            if isinstance(app_m, dict):
+                p_tgt = merged_u.setdefault(p_k, {})
+                for a_k, a_exp in app_m.items():
+                    if a_k not in p_tgt or float(a_exp or 0) > float(p_tgt.get(a_k) or 0):
+                        p_tgt[a_k] = a_exp
+        disk_st["temp_app_unlocks"] = merged_u
+
+    sync_evs = updated_state.get("activity_events")
+    if sync_evs != initial_state.get("activity_events") and isinstance(sync_evs, list):
+        disk_evs = disk_st.get("activity_events") if isinstance(disk_st.get("activity_events"), list) else []
+        seen_ev = set()
+        merged_evs: List[Dict] = []
+        for ev in list(sync_evs) + list(disk_evs):
+            if not isinstance(ev, dict):
+                continue
+            ek = (ev.get("timestamp"), ev.get("profile"), ev.get("type"), ev.get("detail"))
+            if ek not in seen_ev:
+                seen_ev.add(ek)
+                merged_evs.append(ev)
+        merged_evs.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+        disk_st["activity_events"] = merged_evs[:150]
+
+    for hk in ("dns_hash", "pf_rules_hash"):
+        init_h = initial_state.get(hk, "")
+        disk_h = disk_st.get(hk, "")
+        sync_h = updated_state.get(hk, "")
+        if init_h and disk_h == "":
+            disk_st[hk] = ""
+            needs_resync = True
+        elif hk not in initial_state or sync_h != init_h:
+            disk_st[hk] = sync_h
+
+    return needs_resync
+
+
 def run_sync_cycle(elapsed_sec: int = 0, coalesce: bool = False) -> Dict:
     lock_fd = None
     try:
@@ -5422,6 +5528,7 @@ def run_sync_cycle(elapsed_sec: int = 0, coalesce: bool = False) -> Dict:
                 pass
             cfg = load_config()
             state = load_state()
+            initial_state = copy.deepcopy(state)
             evaluated = evaluate_profiles(cfg, state, elapsed_sec=cur_elapsed, allow_side_effects=True)
             ids_restart_conf = sync_suricata_opnsense_conf(cfg, state)
             ids_restart_rules = sync_suricata_rules(cfg, evaluated, state)
@@ -5434,51 +5541,18 @@ def run_sync_cycle(elapsed_sec: int = 0, coalesce: bool = False) -> Dict:
                 check_high_priority_dns_block_pushes(cfg, evaluated, state)
             sync_pf_firewall(cfg, evaluated, state)
             sync_unbound_dns(cfg, evaluated, state)
-            # Merge any concurrent external mutations (bonus_minutes, temp_bypass_until, temp_app_unlocks)
-            # under the cross-process state transaction lock so concurrent CLI/portal writes are never lost!
+            # Diff-merge only keys mutated by this sync pass under the cross-process state lock
+            # so concurrent CLI/portal/PHP mutations are never clobbered.
             reset_interrupted = False
+            needs_resync = False
             with state_transaction() as disk_st:
                 if int(disk_st.get("state_reset_epoch", 0) or 0) != int(state.get("state_reset_epoch", 0) or 0):
                     # A concurrent reset/clear/relock happened while this sync pass was in flight;
                     # do not overwrite disk_st with our pre-reset snapshot — rerun a fresh pass instead.
                     reset_interrupted = True
                 else:
-                    for k_merge in ("bonus_minutes", "temp_bypass_until"):
-                        cur_m = disk_st.get(k_merge)
-                        if isinstance(cur_m, dict):
-                            tgt_m = state.setdefault(k_merge, {})
-                            for mk, mv in cur_m.items():
-                                if mk not in tgt_m or float(mv or 0) > float(tgt_m.get(mk) or 0):
-                                    tgt_m[mk] = mv
-                    cur_u = disk_st.get("temp_app_unlocks")
-                    if isinstance(cur_u, dict):
-                        tgt_u = state.setdefault("temp_app_unlocks", {})
-                        for p_k, app_m in cur_u.items():
-                            if isinstance(app_m, dict):
-                                p_tgt = tgt_u.setdefault(p_k, {})
-                                for a_k, a_exp in app_m.items():
-                                    if a_k not in p_tgt or float(a_exp or 0) > float(p_tgt.get(a_k) or 0):
-                                        p_tgt[a_k] = a_exp
-                    # Preserve any concurrent activity_events appended while sync was running
-                    disk_evs = disk_st.get("activity_events")
-                    if isinstance(disk_evs, list) and disk_evs:
-                        cur_evs = state.get("activity_events") or []
-                        seen_ev = {
-                            (e.get("timestamp"), e.get("profile"), e.get("type"), e.get("detail"))
-                            for e in cur_evs if isinstance(e, dict)
-                        }
-                        merged_evs = list(cur_evs)
-                        for de in disk_evs:
-                            if isinstance(de, dict):
-                                ek = (de.get("timestamp"), de.get("profile"), de.get("type"), de.get("detail"))
-                                if ek not in seen_ev:
-                                    seen_ev.add(ek)
-                                    merged_evs.append(de)
-                        merged_evs.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
-                        state["activity_events"] = merged_evs[:150]
-                    disk_st.clear()
-                    disk_st.update(state)
-            if reset_interrupted:
+                    needs_resync = _merge_sync_state_into_disk(initial_state, state, disk_st)
+            if reset_interrupted or needs_resync:
                 cur_elapsed = 0
                 continue
             last_result = {
@@ -5655,6 +5729,21 @@ def trust_device_mac(mac_arg: str) -> Dict:
     return {"result": "ok", "trusted_count": len(trusted_macs), "trusted_hostnames": len(trusted_hosts)}
 
 
+def _get_router_own_ips_and_macs() -> Tuple[Set[str], Set[str]]:
+    """Return OPNsense's own interface IPv4 and MAC addresses so the router never flags itself as unknown."""
+    own_ips: Set[str] = set(get_opnsense_local_interface_ips())
+    own_macs: Set[str] = set()
+    try:
+        out = subprocess.check_output(["/sbin/ifconfig", "-a"], text=True, stderr=subprocess.DEVNULL)
+        for m_ip in re.finditer(r"\binet\s+(\d+\.\d+\.\d+\.\d+)\b", out):
+            own_ips.add(m_ip.group(1))
+        for m_mac in re.finditer(r"\bether\s+([0-9a-fA-F:]{17})\b", out):
+            own_macs.add(m_mac.group(1).lower())
+    except Exception:
+        pass
+    return own_ips, own_macs
+
+
 def build_unknown_device_alerts(cfg: Dict, state: Dict) -> List[Dict]:
     """
     Fast (<5ms) list of online unconfigured, untrusted LAN devices enriched with Suricata L7 fingerprints
@@ -5663,6 +5752,7 @@ def build_unknown_device_alerts(cfg: Dict, state: Dict) -> List[Dict]:
     arp_map = get_arp_mac_to_ip()
     if not arp_map:
         return []
+    own_ips, own_macs = _get_router_own_ips_and_macs()
     dhcp_by_mac, dhcp_by_ip = get_live_dhcp_hostnames()
     cached_names = load_hostname_cache()
     trusted_macs, trusted_hosts = load_trusted_devices(state)
@@ -5710,6 +5800,8 @@ def build_unknown_device_alerts(cfg: Dict, state: Dict) -> List[Dict]:
 
     for mac, ip in arp_map.items():
         mac_l = mac.lower()
+        if mac_l in own_macs or ip in own_ips:
+            continue
         if mac_l in configured_macs or ip in configured_ip_only or mac_l in trusted_macs:
             continue
         is_rand = is_randomized_mac(mac_l)

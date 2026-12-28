@@ -6,6 +6,7 @@ tamper detection, single-use pairing nonces, and per-phone revocation.
 """
 
 import json
+import multiprocessing
 import os
 import sys
 import tempfile
@@ -23,6 +24,30 @@ try:
     HAS_CRYPTO = True
 except ImportError:
     HAS_CRYPTO = False
+
+
+def _mp_replay_worker(
+    kg_dir, id_path, phones_path, replay_path, effect_path, env, barrier, out_q, idx
+):
+    if kg_dir not in sys.path:
+        sys.path.insert(0, kg_dir)
+    from kiddogate import relay as mp_relay
+
+    def exec_with_effect(act, params):
+        time.sleep(0.05)
+        with open(effect_path, "a", encoding="utf-8") as f:
+            f.write(f"{idx}:{act}\n")
+        return {"result": "ok", "winner": idx}
+
+    disp = mp_relay.RelayDispatcher(
+        identity_path=id_path,
+        phones_path=phones_path,
+        replay_path=replay_path,
+        action_executor=exec_with_effect,
+    )
+    barrier.wait(timeout=15)
+    resp = disp.handle_rpc_envelope(env)
+    out_q.put((idx, resp))
 
 
 @unittest.skipUnless(HAS_CRYPTO, "cryptography package not installed")
@@ -125,14 +150,29 @@ class TestRelayE2EE(unittest.TestCase):
         self.assertEqual(resp_plain["result"], "ok")
         self.assertEqual(resp_plain["echo_action"], "pause")
 
-        # Replay of exact same req_id MUST be rejected (even after simulated daemon restart!)
-        self.assertIsNone(dispatcher.handle_rpc_envelope(env))
+        # Exact retry of identical signed envelope MUST return the exact cached response without re-executing!
+        cached_resp = dispatcher.handle_rpc_envelope(env)
+        self.assertEqual(cached_resp, resp_env)
         restarted_dispatcher = relay.RelayDispatcher(
             identity_path=self.id_path,
             phones_path=self.phones_path,
-            action_executor=lambda act, params: {"result": "ok"},
+            action_executor=lambda act, params: {"result": "ok", "reexecuted": True},
         )
-        self.assertIsNone(restarted_dispatcher.handle_rpc_envelope(env))
+        cached_after_restart = restarted_dispatcher.handle_rpc_envelope(env)
+        self.assertEqual(cached_after_restart, resp_env)
+
+        # Different envelope reusing the same req_id MUST be strictly rejected!
+        env_reuse_req = relay.encrypt_envelope(
+            kind="req",
+            router_id=qr["router_id"],
+            phone_id=phone["phone_id"],
+            req_id=req_id,
+            payload={"action": "pause", "params": {"profile_uuid": "p-1", "minutes": 60}},
+            my_box_priv_b64=phone["box_priv"],
+            peer_box_pub_b64=qr["router_box_pub"],
+            my_sign_priv_b64=phone["sign_priv"],
+        )
+        self.assertIsNone(restarted_dispatcher.handle_rpc_envelope(env_reuse_req))
 
         # Revoked phone MUST be rejected
         self.assertTrue(relay.revoke_paired_phone(phone["phone_id"], self.phones_path, self.lock_path))
@@ -343,8 +383,89 @@ class TestRelayE2EE(unittest.TestCase):
         r1 = lan_disp.handle_rpc_envelope(env)
         r2 = relay_disp.handle_rpc_envelope(env)
         self.assertIsNotNone(r1)
-        self.assertIsNone(r2)
+        self.assertEqual(r2, r1)
         self.assertEqual(exec_count[0], 1)
+
+        # Different envelope reusing the same req_id MUST be rejected without executing
+        env_diff = relay.encrypt_envelope(
+            kind="req",
+            router_id=qr["router_id"],
+            phone_id=phone["phone_id"],
+            req_id="req-dual-transport-1",
+            payload={"action": "pause", "params": {"uuid": "p1", "paused": 0}},
+            my_box_priv_b64=phone["box_priv"],
+            peer_box_pub_b64=qr["router_box_pub"],
+            my_sign_priv_b64=phone["sign_priv"],
+        )
+        self.assertIsNone(relay_disp.handle_rpc_envelope(env_diff))
+        self.assertIsNone(lan_disp.handle_rpc_envelope(env_diff))
+        self.assertEqual(exec_count[0], 1)
+
+    def test_multiprocess_concurrent_replay_executes_once(self):
+        """Regression test: 6 concurrent OS processes racing on one req_id execute action exactly ONCE."""
+        qr = relay.create_pairing_session(
+            lan_url="http://192.168.1.1:8088",
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+        )
+        phone = self._make_phone_keys()
+        relay.complete_pairing(
+            pairing_nonce=qr["pairing_nonce"],
+            phone_id=phone["phone_id"],
+            phone_sign_pub=phone["sign_pub"],
+            phone_box_pub=phone["box_pub"],
+            label="Pixel MP",
+            identity_path=self.id_path,
+            session_path=self.sess_path,
+            phones_path=self.phones_path,
+            lock_path=self.lock_path,
+        )
+        replay_path = os.path.join(self.tmp.name, "mp_replay.json")
+        effect_path = os.path.join(self.tmp.name, "mp_effects.log")
+        env = relay.encrypt_envelope(
+            kind="req",
+            router_id=qr["router_id"],
+            phone_id=phone["phone_id"],
+            req_id="req-mp-race-1",
+            payload={"action": "pause", "params": {"uuid": "p1", "paused": 1}},
+            my_box_priv_b64=phone["box_priv"],
+            peer_box_pub_b64=qr["router_box_pub"],
+            my_sign_priv_b64=phone["sign_priv"],
+        )
+        n_procs = 6
+        barrier = multiprocessing.Barrier(n_procs)
+        out_q = multiprocessing.Queue()
+        procs = [
+            multiprocessing.Process(
+                target=_mp_replay_worker,
+                args=(KG_DIR, self.id_path, self.phones_path, replay_path, effect_path, env, barrier, out_q, i),
+            )
+            for i in range(n_procs)
+        ]
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join(timeout=20)
+            self.assertEqual(p.exitcode, 0)
+
+        results = [out_q.get(timeout=5) for _ in range(n_procs)]
+        with open(effect_path, "r", encoding="utf-8") as f:
+            effects = [ln.strip() for ln in f if ln.strip()]
+        self.assertEqual(len(effects), 1, f"Expected exactly 1 execution, got {effects}")
+        winner_idx = int(effects[0].split(":")[0])
+
+        non_none = [(i, r) for i, r in results if r is not None]
+        self.assertGreaterEqual(len(non_none), 1)
+        for idx, resp_env in non_none:
+            dec = relay.decrypt_envelope(
+                kind="res",
+                envelope=resp_env,
+                my_box_priv_b64=phone["box_priv"],
+                peer_box_pub_b64=qr["router_box_pub"],
+                peer_sign_pub_b64=qr["router_sign_pub"],
+            )
+            self.assertEqual(dec["result"], "ok")
+            self.assertEqual(dec["winner"], winner_idx)
 
     def test_access_request_rejects_duplicate_approval(self):
         """Regression test: resolve_access_request must reject already-approved requests."""

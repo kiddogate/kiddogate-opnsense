@@ -13,7 +13,7 @@
   <a href="https://github.com/kiddogate/kiddogate-opnsense/actions/workflows/ci.yml"><img src="https://github.com/kiddogate/kiddogate-opnsense/actions/workflows/ci.yml/badge.svg" alt="KiddoGate CI" /></a>
   <a href="https://www.bestpractices.dev/projects/18358"><img src="https://www.bestpractices.dev/projects/18358/badge" alt="OpenSSF Best Practices" /></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/kiddogate/kiddogate-opnsense"><img src="https://api.scorecard.dev/projects/github.com/kiddogate/kiddogate-opnsense/badge" alt="OpenSSF Scorecard" /></a>
-  <a href="https://pkg.kiddogate.com"><img src="https://img.shields.io/badge/OPNsense-24.7%20--%2026.7%2B-0d9488?style=flat" alt="OPNsense 24.7-26.7+" /></a>
+  <a href="https://pkg.kiddogate.com"><img src="https://img.shields.io/badge/OPNsense-26.1%20--%2026.7%2B-0d9488?style=flat" alt="OPNsense 26.1–26.7+" /></a>
   <a href="https://pkg.kiddogate.com"><img src="https://img.shields.io/badge/pkg%20repo-RSA--4096%20Signed-2563eb?style=flat" alt="RSA-4096 Signed Repo" /></a>
   <a href="https://polyformproject.org/licenses/noncommercial/1.0.0"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-64748b?style=flat" alt="License" /></a>
 </p>
@@ -98,7 +98,7 @@ fetch -o - https://pkg.kiddogate.com/opnsense.sh | sudo sh
 
 - **Signed Repository Public Key (`kiddogate.pub`) SHA-256 Fingerprint:**
   `923f091f772909309aec89684fff645cde3a0dd0d83d82f8dbfe569939173bd1`
-- Repository build & signing source: [`scripts/build-signed-repo.sh`](scripts/build-signed-repo.sh) (RSA-4096 `pkg repo` signatures for `FreeBSD:14:amd64`/`aarch64` on OPNsense 24.7–26.1 and `FreeBSD:15:amd64`/`aarch64` on OPNsense 26.7+).
+- Repository build & signing source: [`scripts/build-signed-repo.sh`](scripts/build-signed-repo.sh) (RSA-4096 `pkg repo` signatures for `FreeBSD:14:amd64`/`aarch64` on OPNsense 26.1 and `FreeBSD:15:amd64`/`aarch64` on OPNsense 26.7+).
 
 Then install directly from the OPNsense WebGUI:
 1. Open **System → Firmware → Plugins**, click **Check for updates**, search for **`os-kiddogate`**, and click **`+`** to install.
