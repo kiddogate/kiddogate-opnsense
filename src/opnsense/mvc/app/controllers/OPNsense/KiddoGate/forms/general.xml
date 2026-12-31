@@ -87,13 +87,13 @@
         <id>kiddogate.general.plex_servers</id>
         <label>Plex Local Server(s) (Optional)</label>
         <type>text</type>
-        <help>Optional comma-separated internal Plex targets using IP:Port, IP/CIDR, or hostname (e.g. 192.168.1.50:32400, plex.home.lan). Surgical IP:Port rules apply across VLANs/subnets; same flat-LAN raw IP access requires a VLAN or OPNsense reverse proxy.</help>
+        <help>Optional comma-separated internal Plex targets using IP:Port, IP/CIDR, or hostname (e.g. 192.168.1.50:32400, plex.home.lan). Surgical IP:Port rules apply across VLANs/subnets; raw IP blocking requires kids and the media server to be on separate VLANs/subnets.</help>
     </field>
     <field>
         <id>kiddogate.general.jellyfin_servers</id>
         <label>Jellyfin Local Server(s) (Optional)</label>
         <type>text</type>
-        <help>Optional comma-separated internal Jellyfin targets using IP:Port, IP/CIDR, or hostname (e.g. 192.168.1.50:8096, 192.168.1.50:8920, jellyfin.home.lan). Surgical IP:Port rules apply across VLANs/subnets; same flat-LAN raw IP access requires a VLAN or OPNsense reverse proxy.</help>
+        <help>Optional comma-separated internal Jellyfin targets using IP:Port, IP/CIDR, or hostname (e.g. 192.168.1.50:8096, 192.168.1.50:8920, jellyfin.home.lan). Surgical IP:Port rules apply across VLANs/subnets; raw IP blocking requires kids and the media server to be on separate VLANs/subnets.</help>
     </field>
     <field>
         <id>kiddogate.general.quarantine_randomized_macs</id>

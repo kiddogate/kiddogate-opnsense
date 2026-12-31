@@ -894,7 +894,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
           <div style="font-weight:700; font-size:0.9rem; margin-bottom:2px;">Local Media Servers (Plex / Jellyfin)</div>
           <div style="font-size:0.73rem; color:var(--muted); margin-bottom:8px;">
-            Optional <code>IP:Port</code>, CIDR, or internal hostname targets. Surgical <code>IP:Port</code> rules apply across VLANs/subnets; same flat-LAN raw IP access requires a VLAN or OPNsense reverse proxy.
+            Optional <code>IP:Port</code>, CIDR, or internal hostname targets. Surgical <code>IP:Port</code> rules apply across VLANs/subnets; raw IP blocking requires kids and the media server to be on separate VLANs/subnets.
           </div>
           <div style="margin-bottom:8px;">
             <label style="font-size:0.75rem; font-weight:700; color:var(--muted); display:block; margin-bottom:3px;">Plex Server(s)</label>
