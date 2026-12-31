@@ -547,7 +547,9 @@ switch ($action) {
             'log_blocks' => (string)$mdl->general->log_blocks,
             'kids_portal_enabled' => (string)$mdl->general->kids_portal_enabled !== '' ? (string)$mdl->general->kids_portal_enabled : '1',
             'kids_portal_tls_mode' => in_array((string)$mdl->general->kids_portal_tls_mode, ['http', 'self_signed', 'custom_cert'], true) ? (string)$mdl->general->kids_portal_tls_mode : 'http',
-            'kids_portal_certref' => (string)$mdl->general->kids_portal_certref
+            'kids_portal_certref' => (string)$mdl->general->kids_portal_certref,
+            'plex_servers' => (string)$mdl->general->plex_servers,
+            'jellyfin_servers' => (string)$mdl->general->jellyfin_servers
         ];
 
         echo json_encode([
@@ -652,7 +654,7 @@ switch ($action) {
                     'tiktok','youtube','instagram','snapchat','discord','roblox','fortnite','rockstar',
                     'steam','twitch','netflix','reddit','facebook','x','characterai','chatgpt',
                     'whatsapp','telegram','minecraft','playstation','xbox','nintendo','disneyplus',
-                    'primevideo','hulu','max','spotify','pinterest','threads'
+                    'primevideo','hulu','max','spotify','pinterest','threads','plex','jellyfin'
                 ];
                 $cleanSvcs = [];
                 foreach ($jsonBody['blocked_services'] as $rawSvc) {
@@ -976,6 +978,12 @@ switch ($action) {
         }
         if (isset($jsonBody['kids_portal_certref'])) {
             $mdl->general->kids_portal_certref = preg_replace('/[^a-zA-Z0-9._-]/', '', trim((string)$jsonBody['kids_portal_certref']));
+        }
+        foreach (['plex_servers', 'jellyfin_servers'] as $srvKey) {
+            if (isset($jsonBody[$srvKey])) {
+                $cleanSrv = preg_replace('/[^a-zA-Z0-9._:\/,\- ]/', '', trim((string)$jsonBody[$srvKey]));
+                $mdl->general->$srvKey = substr((string)$cleanSrv, 0, 512);
+            }
         }
         if (isset($jsonBody['quarantine_default_profile'])) {
             $qProf = trim((string)$jsonBody['quarantine_default_profile']);

@@ -78,6 +78,12 @@
             <catalog_url type="TextField">
                 <Required>N</Required>
             </catalog_url>
+            <plex_servers type="TextField">
+                <Required>N</Required>
+            </plex_servers>
+            <jellyfin_servers type="TextField">
+                <Required>N</Required>
+            </jellyfin_servers>
             <webhook_url type="TextField">
                 <Required>N</Required>
             </webhook_url>
@@ -202,6 +208,8 @@
                         <steam>Steam</steam>
                         <twitch>Twitch</twitch>
                         <netflix>Netflix</netflix>
+                        <plex>Plex</plex>
+                        <jellyfin>Jellyfin</jellyfin>
                         <reddit>Reddit</reddit>
                         <facebook>Facebook &amp; Messenger</facebook>
                         <x>X (Twitter)</x>

@@ -29,7 +29,7 @@
         <type>select_multiple</type>
         <style>tokenize</style>
         <allownew>true</allownew>
-        <help>Optional destination IPv4 networks/CIDRs to block for this service.</help>
+        <help>Optional destination IPv4, CIDR, or IP:Port targets (e.g. 192.168.1.50:8096) to block for this service.</help>
     </field>
     <field>
         <id>service.ports</id>

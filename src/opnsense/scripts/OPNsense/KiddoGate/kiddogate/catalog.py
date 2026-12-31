@@ -33,6 +33,7 @@ PRIVATE_RELAY_CIDRS: List[str] = [
 HOMEWORK_MODE_SERVICES: List[str] = [
     "tiktok", "youtube", "instagram", "snapchat", "discord",
     "roblox", "fortnite", "rockstar", "steam", "twitch", "netflix",
+    "plex", "jellyfin",
     "reddit", "facebook", "x"
 ]
 
@@ -254,6 +255,17 @@ BUILTIN_SERVICES: Dict[str, Dict[str, List[str]]] = {
     "threads": {
         "domains": ["threads.net", "www.threads.net", "threads.com"],
         "ports": []
+    },
+    "plex": {
+        "domains": [
+            "plex.tv", "www.plex.tv", "app.plex.tv", "plex.direct",
+            "plex.bz", "plex.services", "myplex.tv", "plexapp.com"
+        ],
+        "ports": ["32400"]
+    },
+    "jellyfin": {
+        "domains": ["jellyfin.org"],
+        "ports": ["8096", "8920"]
     }
 }
 
@@ -354,7 +366,7 @@ VPN_BLOCK_PORTS: List[str] = ["51820", "1194", "1701", "1723"]
 CATEGORY_TO_SERVICES: Dict[str, List[str]] = {
     "social": ["tiktok", "instagram", "snapchat", "facebook", "reddit", "x", "pinterest", "threads"],
     "gaming": ["roblox", "fortnite", "rockstar", "steam", "minecraft", "playstation", "xbox", "nintendo"],
-    "streaming": ["youtube", "twitch", "netflix", "tiktok", "disneyplus", "primevideo", "hulu", "max"],
+    "streaming": ["youtube", "twitch", "netflix", "tiktok", "disneyplus", "primevideo", "hulu", "max", "plex", "jellyfin"],
     "chat": ["discord", "snapchat", "facebook", "whatsapp", "telegram"],
     "ai": ["characterai", "chatgpt"],
     "adult": [],

@@ -891,6 +891,22 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
           <input type="checkbox" id="cfg-feeds" onchange="saveGeneralSettings()" />
         </div>
 
+        <div style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
+          <div style="font-weight:700; font-size:0.9rem; margin-bottom:2px;">Local Media Servers (Plex / Jellyfin)</div>
+          <div style="font-size:0.73rem; color:var(--muted); margin-bottom:8px;">
+            Optional <code>IP:Port</code>, CIDR, or internal hostname targets. Surgical <code>IP:Port</code> rules apply across VLANs/subnets; same flat-LAN raw IP access requires a VLAN or OPNsense reverse proxy.
+          </div>
+          <div style="margin-bottom:8px;">
+            <label style="font-size:0.75rem; font-weight:700; color:var(--muted); display:block; margin-bottom:3px;">Plex Server(s)</label>
+            <input type="text" id="cfg-plex-servers" class="form-control" placeholder="e.g. 192.168.1.50:32400, plex.home.lan" style="font-size:0.8rem;" />
+          </div>
+          <div style="margin-bottom:8px;">
+            <label style="font-size:0.75rem; font-weight:700; color:var(--muted); display:block; margin-bottom:3px;">Jellyfin Server(s)</label>
+            <input type="text" id="cfg-jellyfin-servers" class="form-control" placeholder="e.g. 192.168.1.50:8096, jellyfin.home.lan" style="font-size:0.8rem;" />
+          </div>
+          <button type="button" class="btn btn-sm btn-brand btn-block" onclick="saveGeneralSettings()">Save Local Servers</button>
+        </div>
+
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:14px;">
           <button type="button" class="btn btn-sm" id="btn-mob-feeds" onclick="triggerFeedUpdate()">🔄 Refresh Feeds</button>
           <button type="button" class="btn btn-sm" id="btn-mob-asn" onclick="triggerAsnUpdate()">🌐 Refresh BGP ASNs</button>
@@ -1181,6 +1197,8 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       { id: 'characterai', label: '🤖 Character.AI' },
       { id: 'chatgpt', label: '🧠 ChatGPT' },
       { id: 'netflix', label: '🍿 Netflix' },
+      { id: 'plex', label: '🟠 Plex' },
+      { id: 'jellyfin', label: '🟣 Jellyfin' },
       { id: 'disneyplus', label: '🏰 Disney+' },
       { id: 'primevideo', label: '🎬 Prime Video' },
       { id: 'hulu', label: '📺 Hulu' },
@@ -2982,6 +3000,12 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
           : 'Off — new devices get normal Wi-Fi access';
       }
       document.getElementById('cfg-feeds').checked = gen.community_blocklists === '1';
+      if (document.getElementById('cfg-plex-servers')) {
+        document.getElementById('cfg-plex-servers').value = gen.plex_servers || '';
+      }
+      if (document.getElementById('cfg-jellyfin-servers')) {
+        document.getElementById('cfg-jellyfin-servers').value = gen.jellyfin_servers || '';
+      }
 
       if (act.suricata_status) {
         const ss = act.suricata_status;
@@ -3374,7 +3398,9 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
           suricata_mode: document.getElementById('cfg-suricata-mode')?.value || 'ids',
           quarantine_randomized_macs: document.getElementById('cfg-quarantine-macs')?.checked ? 1 : 0,
           quarantine_default_profile: document.getElementById('cfg-quarantine-profile')?.value || '',
-          community_blocklists: document.getElementById('cfg-feeds').checked ? 1 : 0
+          community_blocklists: document.getElementById('cfg-feeds').checked ? 1 : 0,
+          plex_servers: document.getElementById('cfg-plex-servers')?.value.trim() || '',
+          jellyfin_servers: document.getElementById('cfg-jellyfin-servers')?.value.trim() || ''
         });
         await loadBootstrap(false);
       });

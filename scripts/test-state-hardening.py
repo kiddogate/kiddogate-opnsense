@@ -141,6 +141,29 @@ class TestStateHardening(unittest.TestCase):
             kiddogated.load_hostname_cache = orig_cache
             kiddogated.load_trusted_devices = orig_trusted
 
+    def test_parse_local_server_targets_and_anti_lockout(self):
+        raw = (
+            "http://192.168.1.50:8096/, jellyfin.home.lan, "
+            "10.10.10.20:32400, 10.10.10.30, 10.10.10.40:8096-8097, "
+            "https://plex.home.lan:32400/web, "
+            "192.168.1.1:443, 192.168.1.1:8088, 192.168.1.1:53, 192.168.1.1, "
+            "192.168.1.1:8096, 192.168.1.50:8096; rm -rf /"
+        )
+        domains, host_cidrs, ip_ports = kiddogated._parse_local_server_targets(
+            raw, {"127.0.0.1", "192.168.1.1"}
+        )
+        self.assertEqual(domains, {"jellyfin.home.lan", "plex.home.lan"})
+        self.assertEqual(host_cidrs, {"10.10.10.30/32"})
+        self.assertEqual(
+            ip_ports,
+            {
+                ("192.168.1.50", "8096"),
+                ("10.10.10.20", "32400"),
+                ("10.10.10.40", "8096:8097"),
+                ("192.168.1.1", "8096"),
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

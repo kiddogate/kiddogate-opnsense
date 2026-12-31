@@ -162,6 +162,8 @@ def load_config(xml_path: str = CONFIG_XML_PATH) -> Dict:
             "auto_asn_update": "1",
             "community_blocklists": "1",
             "catalog_url": "",
+            "plex_servers": "",
+            "jellyfin_servers": "",
             "webhook_url": "",
             "quarantine_randomized_macs": "0",
             "quarantine_default_profile": "",
@@ -3450,6 +3452,92 @@ def resolve_domains_to_ips(domains: Set[str], domain_labels: Dict[str, str] = No
     return resolved, ip_label_map
 
 
+_LOCKOUT_PROTECTED_PORTS = {53, 443, 8088, 8448}
+_LOCAL_HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?$")
+
+
+def _parse_local_server_targets(
+    raw_csv: str, local_router_ips: Set[str]
+) -> Tuple[Set[str], Set[str], Set[Tuple[str, str]]]:
+    """
+    Parse comma/whitespace-separated internal server targets such as:
+      '192.168.1.50:32400, http://jellyfin.home.lan:8096/, 10.10.10.20, 192.168.2.0/24'
+    Returns (domains, host_cidrs, ip_ports) with OPNsense anti-lockout guards applied.
+    """
+    domains: Set[str] = set()
+    host_cidrs: Set[str] = set()
+    ip_ports: Set[Tuple[str, str]] = set()
+    if not raw_csv:
+        return domains, host_cidrs, ip_ports
+
+    router_ip_objs: List[ipaddress.IPv4Address] = []
+    for r_ip in local_router_ips or set():
+        try:
+            router_ip_objs.append(ipaddress.IPv4Address(str(r_ip).strip()))
+        except ValueError:
+            pass
+
+    for raw_tok in re.split(r"[,;\s]+", str(raw_csv)):
+        tok = raw_tok.strip()
+        if not tok:
+            continue
+        # Strip optional http(s):// scheme and path/query/fragment
+        tok = re.sub(r"^https?://", "", tok, flags=re.IGNORECASE)
+        tok = re.split(r"[/?#]", tok, maxsplit=1)[0].strip().rstrip(".")
+        if not tok or tok.startswith("-"):
+            continue
+        # Reject any unexpected characters early (defends against shell/pf/config injection)
+        if not re.match(r"^[a-zA-Z0-9._:/-]+$", tok):
+            continue
+
+        # 1. Try IPv4:port or IPv4:p1-p2 / IPv4:p1:p2
+        m_ipp = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})(?:[-:](\d{1,5}))?$", tok)
+        if m_ipp:
+            ip_s, p1_s, p2_s = m_ipp.group(1), m_ipp.group(2), m_ipp.group(3)
+            try:
+                ip_obj = ipaddress.IPv4Address(ip_s)
+                p1 = int(p1_s)
+                p2 = int(p2_s) if p2_s is not None else p1
+            except ValueError:
+                continue
+            if not (1 <= p1 <= 65535 and 1 <= p2 <= 65535 and p1 <= p2):
+                continue
+            if ip_obj in router_ip_objs:
+                if any(p1 <= lp <= p2 for lp in _LOCKOUT_PROTECTED_PORTS):
+                    continue
+            pf_port = f"{p1}:{p2}" if p2 > p1 else str(p1)
+            ip_ports.add((str(ip_obj), pf_port))
+            continue
+
+        # 2. Try bare IPv4 or IPv4 CIDR
+        if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?$", tok):
+            try:
+                net = ipaddress.ip_network(tok, strict=False)
+            except ValueError:
+                continue
+            if isinstance(net, ipaddress.IPv4Network):
+                if any(r_obj in net for r_obj in router_ip_objs):
+                    continue
+                host_cidrs.add(str(net))
+            continue
+
+        # 3. Hostname / domain (optionally with :port stripped)
+        host_only = tok.split(":", 1)[0].lower().lstrip("*.")
+        if host_only and "." in host_only and _LOCAL_HOST_RE.match(host_only):
+            domains.add(host_only)
+
+    return domains, host_cidrs, ip_ports
+
+
+def _get_service_local_targets(
+    cfg: Dict, svc_l: str, local_router_ips: Set[str]
+) -> Tuple[Set[str], Set[str], Set[Tuple[str, str]]]:
+    if svc_l not in ("plex", "jellyfin"):
+        return set(), set(), set()
+    raw = str(cfg.get("general", {}).get(f"{svc_l}_servers", "") or "")
+    return _parse_local_server_targets(raw, local_router_ips)
+
+
 def sync_unbound_dns(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None:
     """
     Generate `/var/unbound/etc/kiddogate_dns.conf` using Unbound's native
@@ -3493,6 +3581,7 @@ def sync_unbound_dns(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
     all_flushed_domains: Set[str] = set()
 
     custom_services = cfg.get("services", {})
+    local_router_ips_set = set(get_opnsense_local_interface_ips())
     global_safesearch_on = cfg["general"].get("global_safesearch", "1") == "1"
     global_priv_relay_on = cfg["general"].get("block_private_relay", "1") == "1"
     community_feeds_on = cfg["general"].get("community_blocklists", "1") == "1"
@@ -3567,6 +3656,8 @@ def sync_unbound_dns(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
             if svc_l in BUILTIN_SERVICES:
                 for d in BUILTIN_SERVICES[svc_l]["domains"]:
                     blocked_domains.add(d.lower())
+            loc_doms, _, _ = _get_service_local_targets(cfg, svc_l, local_router_ips_set)
+            blocked_domains.update(loc_doms)
             if svc_l in custom_services and custom_services[svc_l]["enabled"] == "1":
                 for d in custom_services[svc_l]["domains"]:
                     blocked_domains.add(d.lower().lstrip("*."))
@@ -3761,6 +3852,7 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
 
     last_states = state.get("last_effective_state", {})
     custom_services = cfg.get("services", {})
+    local_router_ips_set = set(get_opnsense_local_interface_ips())
     log_enabled = cfg["general"].get("log_blocks", "1") == "1"
 
     pf_table_hashes: Dict[str, str] = state.setdefault("pf_table_hashes", {})
@@ -3839,6 +3931,7 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
             domain_labels: Dict[str, str] = {}
             svc_cidrs: Set[str] = set()
             svc_ports: Set[str] = set()
+            svc_ip_ports: Set[Tuple[str, str]] = set()
 
             # 1. Include all domains from selected Content Categories (Adult, Gambling, Dating, Piracy, Social, Gaming, Streaming, Chat)
             # AND custom_blocked_domains so they are also resolved and blocked at the pf firewall level (<kg_dst_N> / <kg_app_dsts>)!
@@ -3867,12 +3960,25 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
                     svc_ports.update(BUILTIN_SERVICES[svc_l]["ports"])
                 if svc_l in SERVICE_ASNS and svc_l in asn_cache:
                     svc_cidrs.update(asn_cache[svc_l])
+                loc_doms, loc_cidrs, loc_ip_ports = _get_service_local_targets(cfg, svc_l, local_router_ips_set)
+                for ld in loc_doms:
+                    svc_domains.add(ld)
+                    domain_labels[ld] = f"Local App: {svc_l.capitalize()}"
+                svc_cidrs.update(loc_cidrs)
+                svc_ip_ports.update(loc_ip_ports)
                 if svc_l in custom_services and custom_services[svc_l]["enabled"] == "1":
                     for cd in custom_services[svc_l]["domains"]:
                         cd_clean = cd.lower().strip().lstrip("*.")
                         svc_domains.add(cd_clean)
                         domain_labels[cd_clean] = f"Custom App: {svc_l}"
-                    svc_cidrs.update(custom_services[svc_l]["cidrs"])
+                    cs_doms, cs_cidrs, cs_ip_ports = _parse_local_server_targets(
+                        ",".join(custom_services[svc_l]["cidrs"]), local_router_ips_set
+                    )
+                    for cd in cs_doms:
+                        svc_domains.add(cd)
+                        domain_labels[cd] = f"Custom App: {svc_l}"
+                    svc_cidrs.update(cs_cidrs)
+                    svc_ip_ports.update(cs_ip_ports)
                     svc_ports.update(custom_services[svc_l]["ports"])
 
             # Remove explicitly allowlisted domains
@@ -3933,7 +4039,7 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
             resolved_ips = resolved_only | svc_cidrs | dyn_ips
 
             has_explicit_blocks = bool(prof["blocked_services"] or prof["blocked_categories"] or prof["custom_blocked_domains"])
-            if slot_idx < 12 and ips and resolved_ips:
+            if slot_idx < 12 and ips and (resolved_ips or svc_ports or svc_ip_ports):
                 slot_idx += 1
                 profile_slot_map[str(slot_idx)] = uid
                 _sync_pf_table(f"kg_src_{slot_idx}", ips)
@@ -3941,13 +4047,24 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
                 # Use the `<kg_src_N>` and `<kg_dst_N>` tables inside the anchor too so `pf` records exact per-IP
                 # blocked packet and byte counters inside `pfctl -t kg_src_N -T show -v` and `pfctl -t kg_dst_N -T show -v`!
                 safe_p_label = re.sub(r"[^a-zA-Z0-9_\- ]", "", prof["name"])[:36] or "Profile"
-                pf_lines.append(f'block return in log quick from <kg_src_{slot_idx}> to <kg_dst_{slot_idx}> label "PC:{safe_p_label}:Apps"')
+                if resolved_ips:
+                    pf_lines.append(f'block return in log quick from <kg_src_{slot_idx}> to <kg_dst_{slot_idx}> label "PC:{safe_p_label}:Apps"')
                 if has_explicit_blocks:
                     pf_lines.append(f'block drop in log quick proto udp from <kg_src_{slot_idx}> to any port 443 label "PC:{safe_p_label}:QUIC"')
                 valid_ports = [p for p in sorted(svc_ports) if re.match(r"^\d+(:\d+)?$", str(p))]
                 if valid_ports:
                     port_list = "{ " + ", ".join(valid_ports) + " }"
                     pf_lines.append(f'block drop in log quick proto {{ tcp, udp }} from <kg_src_{slot_idx}> to any port {port_list} label "PC:{safe_p_label}:Ports"')
+                if svc_ip_ports:
+                    ports_by_ip: Dict[str, Set[str]] = {}
+                    for dst_ip, dst_port in svc_ip_ports:
+                        ports_by_ip.setdefault(dst_ip, set()).add(dst_port)
+                    for dst_ip in sorted(ports_by_ip.keys()):
+                        p_sorted = sorted(ports_by_ip[dst_ip])
+                        port_expr = p_sorted[0] if len(p_sorted) == 1 else "{ " + ", ".join(p_sorted) + " }"
+                        pf_lines.append(
+                            f'block return in log quick proto {{ tcp, udp }} from <kg_src_{slot_idx}> to {dst_ip} port {port_expr} label "PC:{safe_p_label}:LocalSvc"'
+                        )
 
             if ips and has_explicit_blocks:
                 app_filtered_device_ips.update(ips)
@@ -4092,6 +4209,8 @@ def sync_pf_firewall(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> None
             "c": sorted(prof.get("blocked_categories") or []),
             "b": sorted(prof.get("custom_blocked_domains") or []),
             "h": bool(prof.get("homework_active", False)),
+            "ps": str(cfg["general"].get("plex_servers", "") or ""),
+            "js": str(cfg["general"].get("jellyfin_servers", "") or ""),
         }, sort_keys=True)
         h_val = hashlib.sha256(sig_str.encode("utf-8")).hexdigest()[:16]
         new_app_hashes[uid] = h_val
@@ -4317,6 +4436,7 @@ def sync_suricata_rules(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> b
         dom_targets: List[Tuple[str, str]] = []
         seen_doms: Set[str] = set()
         allow_set = {a.lower().strip().lstrip("*.") for a in prof.get("custom_allowed_domains", []) if a.strip()}
+        local_router_ips_set = set(get_opnsense_local_interface_ips())
         for svc in prof.get("blocked_services", []):
             svc_l = svc.lower()
             if svc_l in BUILTIN_SERVICES:
@@ -4325,6 +4445,11 @@ def sync_suricata_rules(cfg: Dict, evaluated: Dict[str, Dict], state: Dict) -> b
                     if d_c and "." in d_c and d_c not in allow_set and d_c not in seen_doms and re.match(r"^[a-z0-9.-]+$", d_c):
                         seen_doms.add(d_c)
                         dom_targets.append((d_c, svc_l.capitalize()))
+            loc_doms, _, _ = _get_service_local_targets(cfg, svc_l, local_router_ips_set)
+            for ld in loc_doms:
+                if "." in ld and ld not in allow_set and ld not in seen_doms and re.match(r"^[a-z0-9.-]+$", ld):
+                    seen_doms.add(ld)
+                    dom_targets.append((ld, svc_l.capitalize()))
         for cd in prof.get("custom_blocked_domains", []):
             d_c = cd.lower().strip().lstrip("*.")
             if d_c and "." in d_c and d_c not in allow_set and d_c not in seen_doms and re.match(r"^[a-z0-9.-]+$", d_c):

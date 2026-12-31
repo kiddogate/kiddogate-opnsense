@@ -84,6 +84,18 @@
         <help>Optional HTTPS URL to a KiddoGate catalog.json (e.g. GitHub raw URL) to automatically merge new app &amp; category domains weekly or when clicking Refresh Feeds.</help>
     </field>
     <field>
+        <id>kiddogate.general.plex_servers</id>
+        <label>Plex Local Server(s) (Optional)</label>
+        <type>text</type>
+        <help>Optional comma-separated internal Plex targets using IP:Port, IP/CIDR, or hostname (e.g. 192.168.1.50:32400, plex.home.lan). Surgical IP:Port rules apply across VLANs/subnets; same flat-LAN raw IP access requires a VLAN or OPNsense reverse proxy.</help>
+    </field>
+    <field>
+        <id>kiddogate.general.jellyfin_servers</id>
+        <label>Jellyfin Local Server(s) (Optional)</label>
+        <type>text</type>
+        <help>Optional comma-separated internal Jellyfin targets using IP:Port, IP/CIDR, or hostname (e.g. 192.168.1.50:8096, 192.168.1.50:8920, jellyfin.home.lan). Surgical IP:Port rules apply across VLANs/subnets; same flat-LAN raw IP access requires a VLAN or OPNsense reverse proxy.</help>
+    </field>
+    <field>
         <id>kiddogate.general.quarantine_randomized_macs</id>
         <label>Quarantine Unknown New &amp; Rotated-MAC Devices</label>
         <type>checkbox</type>
