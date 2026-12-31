@@ -378,6 +378,7 @@
                     }
 
                     var quotaHtml = "";
+                    var safeProfName = $('<div>').text(prof.name || '').html();
                     if (prof.daily_quota_minutes > 0) {
                         var pct = Math.min(100, Math.round((prof.used_minutes / prof.daily_quota_minutes) * 100));
                         var barClass = pct >= 100 ? "progress-bar-danger" : (pct >= 80 ? "progress-bar-warning" : "progress-bar-info");
@@ -388,13 +389,23 @@
                             '<div class="progress" style="height: 10px; margin-bottom: 6px;">' +
                             '<div class="progress-bar ' + barClass + '" role="progressbar" style="width: ' + pct + '%;"></div>' +
                             '</div>' +
-                            '<button class="btn btn-xs btn-default act-bonus-quota" data-uuid="' + prof.uuid + '" data-bonus="30">' +
-                            '<i class="fa fa-plus"></i> +30m</button> ' +
+                            '<div class="btn-group" style="margin-right:4px;">' +
+                            '<button class="btn btn-xs btn-default act-bonus-quota" data-uuid="' + prof.uuid + '" data-bonus="15">+15m</button>' +
+                            '<button class="btn btn-xs btn-default act-bonus-quota" data-uuid="' + prof.uuid + '" data-bonus="30">+30m</button>' +
+                            '<button class="btn btn-xs btn-primary act-open-bonus-modal" data-uuid="' + prof.uuid + '" data-name="' + safeProfName + '">' +
+                            '<i class="fa fa-clock-o"></i> +Time</button>' +
+                            '</div> ' +
                             '<button class="btn btn-xs btn-default act-reset-quota" data-uuid="' + prof.uuid + '">' +
                             '<i class="fa fa-refresh"></i> {{ lang._("Reset Today") }}</button>' +
                             '</div>';
                     } else {
-                        quotaHtml = '<div style="margin-top:10px;"><small class="text-muted">{{ lang._("Daily Quota: Unlimited") }} (' + fmtMins(prof.used_minutes || 0) + ' active today)</small></div>';
+                        quotaHtml =
+                            '<div style="margin-top:10px;">' +
+                            '<small class="text-muted">{{ lang._("Daily Quota: Unlimited") }} (' + fmtMins(prof.used_minutes || 0) + ' active today)</small>' +
+                            '<div style="margin-top:6px;">' +
+                            '<button class="btn btn-xs btn-primary act-open-bonus-modal" data-uuid="' + prof.uuid + '" data-name="' + safeProfName + '">' +
+                            '<i class="fa fa-clock-o"></i> +Time</button>' +
+                            '</div></div>';
                     }
 
                     if (prof.app_quotas_status && prof.app_quotas_status.length > 0) {
@@ -530,13 +541,83 @@
             });
         });
 
+        var modalBonusMinutes = 30;
+        function updateDesktopBonusPreview() {
+            var h = Math.floor(modalBonusMinutes / 60);
+            var m = modalBonusMinutes % 60;
+            var lbl = fmtMins(modalBonusMinutes);
+            $("#modal-bonus-hours").text(h + "h");
+            $("#modal-bonus-mins").text((m < 10 ? "0" : "") + m + "m");
+            $("#modal-bonus-preview").text("+" + lbl + " (" + modalBonusMinutes + " min)");
+            $("#btn-modal-bonus-grant").html('<i class="fa fa-check"></i> Grant +' + lbl);
+        }
+
+        function submitDesktopBonus(uuid, bonus) {
+            if (!uuid) return;
+            showDesktopBusy("Granting +" + fmtMins(bonus) + " bonus screen time...");
+            ajaxCall("/api/kiddogate/service/adjustQuota/" + uuid, {
+                reset: 0,
+                bonus_minutes: bonus
+            }, function(data, status) {
+                refreshLiveDashboard();
+                hideDesktopBusy();
+            });
+        }
+
+        $(document).on("click", ".act-open-bonus-modal", function(e) {
+            e.preventDefault();
+            var uuid = $(this).data("uuid");
+            var name = $(this).data("name") || "";
+            $("#modal-bonus-uuid").val(uuid);
+            $("#modal-bonus-title").text("Add Time" + (name ? " — " + name : ""));
+            modalBonusMinutes = 30;
+            updateDesktopBonusPreview();
+            $("#ModalBonusTime").modal("show");
+        });
+
+        $(document).on("click", ".act-bonus-step", function(e) {
+            e.preventDefault();
+            var delta = parseInt($(this).data("delta"), 10) || 0;
+            modalBonusMinutes = Math.max(5, Math.min(720, modalBonusMinutes + delta));
+            updateDesktopBonusPreview();
+        });
+
+        $(document).on("click", ".act-modal-bonus-preset", function(e) {
+            e.preventDefault();
+            var uuid = $("#modal-bonus-uuid").val();
+            var bonus = parseInt($(this).data("bonus"), 10) || 0;
+            $("#ModalBonusTime").modal("hide");
+            submitDesktopBonus(uuid, bonus);
+        });
+
+        $(document).on("click", "#btn-modal-bonus-grant", function(e) {
+            e.preventDefault();
+            var uuid = $("#modal-bonus-uuid").val();
+            $("#ModalBonusTime").modal("hide");
+            submitDesktopBonus(uuid, modalBonusMinutes);
+        });
+
+        $(document).on("click", "#btn-modal-bonus-reset", function(e) {
+            e.preventDefault();
+            var uuid = $("#modal-bonus-uuid").val();
+            $("#ModalBonusTime").modal("hide");
+            showDesktopBusy("Resetting today screen-time counter...");
+            ajaxCall("/api/kiddogate/service/adjustQuota/" + uuid, {
+                reset: 1,
+                bonus_minutes: 0
+            }, function(data, status) {
+                refreshLiveDashboard();
+                hideDesktopBusy();
+            });
+        });
+
         $(document).on("click", ".act-bonus-quota", function(e) {
             e.preventDefault();
             var $btn = $(this);
             var uuid = $btn.data("uuid");
-            var bonus = $btn.data("bonus");
+            var bonus = parseInt($btn.data("bonus"), 10) || 0;
             setDesktopBtnBusy($btn, true);
-            showDesktopBusy("Granting +30m bonus screen time...");
+            showDesktopBusy("Granting +" + fmtMins(bonus) + " bonus screen time...");
             ajaxCall("/api/kiddogate/service/adjustQuota/" + uuid, {
                 reset: 0,
                 bonus_minutes: bonus
@@ -894,6 +975,54 @@
                 <button type="button" id="btn-regen-native-qr" class="btn btn-info pull-left">
                     <i class="fa fa-refresh"></i> {{ lang._('Generate New QR') }}
                 </button>
+                <button type="button" class="btn btn-default" data-dismiss="modal">{{ lang._('Close') }}</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Flexible Bonus Time Modal -->
+<div class="modal fade" id="ModalBonusTime" tabindex="-1" role="dialog">
+    <div class="modal-dialog modal-sm" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <button type="button" class="close" data-dismiss="modal"><span>&times;</span></button>
+                <h4 class="modal-title"><i class="fa fa-clock-o"></i> <span id="modal-bonus-title">{{ lang._('Add Time') }}</span></h4>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="modal-bonus-uuid" />
+                <div class="btn-group btn-group-justified" role="group" style="margin-bottom:14px;">
+                    <div class="btn-group"><button type="button" class="btn btn-default btn-sm act-modal-bonus-preset" data-bonus="5">+5m</button></div>
+                    <div class="btn-group"><button type="button" class="btn btn-default btn-sm act-modal-bonus-preset" data-bonus="15">+15m</button></div>
+                    <div class="btn-group"><button type="button" class="btn btn-default btn-sm act-modal-bonus-preset" data-bonus="30">+30m</button></div>
+                    <div class="btn-group"><button type="button" class="btn btn-default btn-sm act-modal-bonus-preset" data-bonus="60">+1h</button></div>
+                    <div class="btn-group"><button type="button" class="btn btn-default btn-sm act-modal-bonus-preset" data-bonus="120">+2h</button></div>
+                </div>
+                <div class="well well-sm" style="text-align:center; margin-bottom:10px;">
+                    <div id="modal-bonus-preview" style="font-size:18px; font-weight:bold; margin-bottom:10px;">+30m (30 min)</div>
+                    <div class="row">
+                        <div class="col-xs-6">
+                            <small class="text-muted"><strong>{{ lang._('Hours') }}</strong></small><br/>
+                            <div class="btn-group" style="margin-top:4px;">
+                                <button type="button" class="btn btn-default btn-xs act-bonus-step" data-delta="-60">&minus;</button>
+                                <span id="modal-bonus-hours" class="btn btn-default btn-xs disabled" style="min-width:34px; color:#333;">0h</span>
+                                <button type="button" class="btn btn-default btn-xs act-bonus-step" data-delta="60">+</button>
+                            </div>
+                        </div>
+                        <div class="col-xs-6">
+                            <small class="text-muted"><strong>{{ lang._('Minutes') }}</strong></small><br/>
+                            <div class="btn-group" style="margin-top:4px;">
+                                <button type="button" class="btn btn-default btn-xs act-bonus-step" data-delta="-5">&minus;</button>
+                                <span id="modal-bonus-mins" class="btn btn-default btn-xs disabled" style="min-width:34px; color:#333;">30m</span>
+                                <button type="button" class="btn btn-default btn-xs act-bonus-step" data-delta="5">+</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <button type="button" id="btn-modal-bonus-grant" class="btn btn-primary btn-block"><i class="fa fa-check"></i> {{ lang._('Grant +30m') }}</button>
+                <button type="button" id="btn-modal-bonus-reset" class="btn btn-danger btn-xs btn-block" style="margin-top:8px;"><i class="fa fa-refresh"></i> {{ lang._("Reset Today's Time & Bonus") }}</button>
+            </div>
+            <div class="modal-footer">
                 <button type="button" class="btn btn-default" data-dismiss="modal">{{ lang._('Close') }}</button>
             </div>
         </div>

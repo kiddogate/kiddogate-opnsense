@@ -959,9 +959,13 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         </div>
 
         <div class="action-group-title">Screen-Time Rewards</div>
-        <div class="pill-row">
-          <button type="button" class="btn btn-sm btn-brand" onclick="sheetBonus(30)">🎁 +30 Min</button>
-          <button type="button" class="btn btn-sm btn-brand" onclick="sheetBonus(60)">🎁 +1 Hour</button>
+        <div class="pill-row" style="flex-wrap:wrap; gap:6px;">
+          <button type="button" class="btn btn-sm btn-brand" onclick="sheetBonus(5)">+5m</button>
+          <button type="button" class="btn btn-sm btn-brand" onclick="sheetBonus(15)">+15m</button>
+          <button type="button" class="btn btn-sm btn-brand" onclick="sheetBonus(30)">+30m</button>
+          <button type="button" class="btn btn-sm btn-brand" onclick="sheetBonus(60)">+1h</button>
+          <button type="button" class="btn btn-sm btn-brand" onclick="sheetBonus(120)">+2h</button>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="openBonusSheet(document.getElementById('edit-prof-uuid').value)">⏱️ Custom...</button>
           <button type="button" class="btn btn-sm" onclick="sheetResetQuota()">🔄 Reset Today</button>
         </div>
         <hr style="border:none; border-top:1px solid var(--border); margin:18px 0 14px;" />
@@ -1056,6 +1060,51 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
         <div id="profile-save-feedback" class="hidden" style="margin-bottom:8px; padding:9px 12px; border-radius:10px; font-weight:700; font-size:0.82rem; text-align:center;"></div>
         <button type="button" id="btn-save-profile" class="btn btn-brand btn-block" style="padding:13px; font-size:0.95rem;" onclick="saveProfilePolicy(this)">💾 Save Changes</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal Sheet: Flexible Bonus Time Picker (+5m/+15m/+30m/+1h/+2h & Custom h:m) -->
+  <div class="modal-backdrop" id="sheet-bonus" onclick="if(event.target===this)closeSheet('sheet-bonus')">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0; font-weight:800;" id="bonus-sheet-title">⏱️ Add Time</h3>
+        <button type="button" class="btn btn-sm" onclick="closeSheet('sheet-bonus')">Close</button>
+      </div>
+      <input type="hidden" id="bonus-prof-uuid" />
+      <div style="display:grid; grid-template-columns:repeat(5, 1fr); gap:6px; margin-bottom:16px;">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="grantBonusFromSheet(5)">+5m</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="grantBonusFromSheet(15)">+15m</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="grantBonusFromSheet(30)">+30m</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="grantBonusFromSheet(60)">+1h</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="grantBonusFromSheet(120)">+2h</button>
+      </div>
+      <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px;">
+        <div style="text-align:center; margin-bottom:12px;">
+          <div id="bonus-custom-preview" style="font-size:1.75rem; font-weight:900;">+30m</div>
+          <div id="bonus-custom-sub" style="font-size:0.78rem; color:var(--muted); font-weight:600;">(30 min)</div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
+          <div>
+            <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase; text-align:center; margin-bottom:5px;">Hours</div>
+            <div style="display:flex; align-items:center; justify-content:space-between; background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:4px;">
+              <button type="button" class="btn btn-sm" style="min-width:36px; padding:6px 0;" onclick="stepBonusDuration(-60)">−</button>
+              <strong id="bonus-hours-val" style="min-width:34px; text-align:center;">0h</strong>
+              <button type="button" class="btn btn-sm" style="min-width:36px; padding:6px 0;" onclick="stepBonusDuration(60)">+</button>
+            </div>
+          </div>
+          <div>
+            <div style="font-size:0.7rem; font-weight:800; color:var(--muted); text-transform:uppercase; text-align:center; margin-bottom:5px;">Minutes</div>
+            <div style="display:flex; align-items:center; justify-content:space-between; background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:4px;">
+              <button type="button" class="btn btn-sm" style="min-width:36px; padding:6px 0;" onclick="stepBonusDuration(-5)">−</button>
+              <strong id="bonus-mins-val" style="min-width:34px; text-align:center;">30m</strong>
+              <button type="button" class="btn btn-sm" style="min-width:36px; padding:6px 0;" onclick="stepBonusDuration(5)">+</button>
+            </div>
+          </div>
+        </div>
+        <button type="button" id="btn-bonus-grant" class="btn btn-brand btn-block" style="padding:12px; font-weight:800;" onclick="grantBonusFromSheet(bonusCustomMinutes)">Grant +30m</button>
+      </div>
+      <button type="button" class="btn btn-sm btn-danger btn-block" style="padding:11px;" onclick="resetBonusFromSheet()">🔄 Reset Today's Time &amp; Bonus</button>
     </div>
   </div>
 
@@ -1748,7 +1797,7 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
                 <button type="button" class="btn btn-sm ${isHomework ? 'btn-success' : 'btn-purple'}" style="flex:1; padding:6px 8px; font-size:0.74rem;" onclick="quickHomework('${prof.uuid}', ${isHomework ? 0 : 1}, 60)">
                   ${isHomework ? '✅ End Homework' : '📚 Homework 1h'}
                 </button>
-                <button type="button" class="btn btn-sm btn-ghost" style="flex:1; padding:6px 8px; font-size:0.74rem;" onclick="quickBonus('${prof.uuid}', 30)">🎁 +30m Bonus</button>
+                <button type="button" class="btn btn-sm btn-ghost" style="flex:1; padding:6px 8px; font-size:0.74rem;" onclick="openBonusSheet('${prof.uuid}')">⏱️ +Time</button>
               </div>
             ` : ''}
           </div>
@@ -1863,8 +1912,64 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       });
     }
 
+    let bonusCustomMinutes = 30;
+
+    function fmtBonusLabel(mins) {
+      const m = Math.max(0, Math.round(Number(mins) || 0));
+      if (m < 60) return `${m}m`;
+      const h = Math.floor(m / 60);
+      const r = m % 60;
+      return r === 0 ? `${h}h` : `${h}h ${r}m`;
+    }
+
+    function updateBonusPreview() {
+      const h = Math.floor(bonusCustomMinutes / 60);
+      const m = bonusCustomMinutes % 60;
+      const lbl = fmtBonusLabel(bonusCustomMinutes);
+      document.getElementById('bonus-hours-val').textContent = `${h}h`;
+      document.getElementById('bonus-mins-val').textContent = `${String(m).padStart(2, '0')}m`;
+      document.getElementById('bonus-custom-preview').textContent = `+${lbl}`;
+      document.getElementById('bonus-custom-sub').textContent = `(${bonusCustomMinutes} min)`;
+      document.getElementById('btn-bonus-grant').textContent = `Grant +${lbl}`;
+    }
+
+    function stepBonusDuration(delta) {
+      bonusCustomMinutes = Math.max(5, Math.min(720, bonusCustomMinutes + delta));
+      updateBonusPreview();
+    }
+
+    function openBonusSheet(uuid) {
+      if (!uuid) return;
+      const prof = (stateData && stateData.live && stateData.live.profiles || []).find(p => p.uuid === uuid);
+      document.getElementById('bonus-prof-uuid').value = uuid;
+      document.getElementById('bonus-sheet-title').textContent = `⏱️ Add Time${prof ? ' — ' + prof.name : ''}`;
+      bonusCustomMinutes = 30;
+      updateBonusPreview();
+      openSheet('sheet-bonus');
+    }
+
+    async function grantBonusFromSheet(bonus_minutes) {
+      const uuid = document.getElementById('bonus-prof-uuid').value;
+      if (!uuid) return;
+      closeSheet('sheet-bonus');
+      closeSheet('sheet-profile');
+      await quickBonus(uuid, bonus_minutes);
+    }
+
+    async function resetBonusFromSheet() {
+      const uuid = document.getElementById('bonus-prof-uuid').value;
+      if (!uuid) return;
+      closeSheet('sheet-bonus');
+      closeSheet('sheet-profile');
+      await runWithProgress('Resetting Screen Time...', 'Clearing today\'s usage counter...', 'Screen Time Reset', async () => {
+        await apiCall('quota', { uuid, reset: 1, bonus_minutes: 0 });
+        await loadBootstrap(false);
+      });
+    }
+
     async function quickBonus(uuid, bonus_minutes) {
-      await runWithProgress('+30m Bonus...', `Granting +${bonus_minutes} minutes...`, `+${bonus_minutes}m Bonus Added`, async () => {
+      const lbl = fmtBonusLabel(bonus_minutes);
+      await runWithProgress(`+${lbl} Bonus...`, `Granting +${lbl}...`, `+${lbl} Bonus Added`, async () => {
         await apiCall('quota', { uuid, reset: 0, bonus_minutes });
         await loadBootstrap(false);
       });
@@ -1893,7 +1998,8 @@ if (!filter_var($remoteIpRaw, FILTER_VALIDATE_IP) ||
       const uuid = document.getElementById('edit-prof-uuid').value;
       if (!uuid) return;
       closeSheet('sheet-profile');
-      await runWithProgress('Adding Bonus Screen Time...', `Granting +${bonus_minutes} minutes for today...`, `+${bonus_minutes}m Bonus Added`, async () => {
+      const lbl = fmtBonusLabel(bonus_minutes);
+      await runWithProgress('Adding Bonus Screen Time...', `Granting +${lbl} for today...`, `+${lbl} Bonus Added`, async () => {
         await apiCall('quota', { uuid, reset: 0, bonus_minutes });
         await loadBootstrap(false);
       });
